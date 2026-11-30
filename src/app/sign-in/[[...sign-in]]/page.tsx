@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 import { SignIn } from '@clerk/nextjs';
 import { COMPANY_NAME } from '@/config/site';
+import { clerkDarkAppearance } from '@/lib/clerkAppearance';
 
 export const metadata: Metadata = {
   title: `Sign In | ${COMPANY_NAME}`,
@@ -12,20 +13,12 @@ export default function SignInPage() {
     <div className="min-h-screen flex items-center justify-center p-4">
       <div className="w-full max-w-md">
         <div className="text-center mb-8">
-          <div className="inline-flex items-center justify-center w-12 h-12 rounded-xl bg-gradient-to-tr from-indigo-500 to-purple-600 mb-3 shadow-lg shadow-indigo-500/20">
-            <svg
-              className="w-6 h-6 text-white"
-              fill="none"
-              stroke="currentColor"
-              viewBox="0 0 24 24"
-            >
-              <path
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                strokeWidth={2}
-                d="M13 10V3L4 14h7v7l9-11h-7z"
-              />
-            </svg>
+          <div className="inline-flex items-center justify-center w-12 h-12 rounded-xl bg-slate-900 border border-slate-800 p-1 mb-3 shadow-lg shadow-indigo-500/10">
+            <img
+              src="/bodhixtech_logo.png"
+              alt={COMPANY_NAME}
+              className="w-full h-full object-contain"
+            />
           </div>
           <h1 className="text-2xl font-bold tracking-tight text-white">
             Welcome to {COMPANY_NAME}
@@ -35,7 +28,12 @@ export default function SignInPage() {
           </p>
         </div>
         <div className="flex justify-center">
-          <SignIn routing="path" path="/sign-in" signUpUrl="/sign-up" />
+          <SignIn
+            routing="path"
+            path="/sign-in"
+            signUpUrl="/sign-up"
+            appearance={clerkDarkAppearance}
+          />
         </div>
       </div>
     </div>

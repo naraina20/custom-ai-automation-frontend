@@ -1,12 +1,12 @@
 'use client';
 
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { motion } from 'framer-motion';
 import { useUser } from '@clerk/nextjs';
 import { apiClient } from '@/lib/api-client';
 import { CustomTool, UserToolDeployment, GooglePickerDoc } from '@/lib/types';
-import { GoogleOAuthConsentButton, isProductGranted } from './GoogleOAuthConsentButton';
-import { GoogleDrivePicker } from './GoogleDrivePicker';
+import { GoogleAuthIntegrationSection, GmailAuthMode } from './GoogleAuthIntegrationSection';
+import { appToast } from '@/lib/toast';
 import { COMPANY_NAME } from '@/config/site';
 import {
   X,
@@ -17,13 +17,16 @@ import {
   AlertCircle,
   Loader2,
   Terminal,
-  Mail,
-  KeyRound,
   ShieldCheck,
   PlusCircle,
-  Lock,
-  FolderCheck,
+  KeyRound,
   GitBranch,
+  UploadCloud,
+  FileText,
+  Image as ImageIcon,
+  Trash2,
+  Paperclip,
+  HardDrive,
 } from 'lucide-react';
 
 interface ToolDeployModalProps {
@@ -33,30 +36,64 @@ interface ToolDeployModalProps {
   onDeploySuccess?: (deployment: UserToolDeployment) => void;
 }
 
-function formatProductName(prod: string): string {
-  const p = prod.toLowerCase().trim();
-  if (p.includes('sheet')) return 'Google Sheets';
-  if (p === 'drive_picker') return 'Google Drive (Picker)';
-  if (p.includes('drive')) return 'Google Drive';
-  if (p.includes('doc')) return 'Google Docs';
-  if (p.includes('meet')) return 'Google Meet';
-  if (p.includes('calendar')) return 'Google Calendar';
-  if (p.includes('form')) return 'Google Forms';
-  if (p.includes('gmail') || p.includes('mail')) return 'Gmail';
-  return prod.charAt(0).toUpperCase() + prod.slice(1);
-}
-
 function normalizeGoogleProduct(raw: string): string | null {
   const s = raw.toLowerCase().trim();
   if (!s) return null;
   if (s.includes('sheet')) return 'sheets';
   if (s.includes('doc')) return 'docs';
   if (s.includes('drive')) return 'drive';
-  if (s.includes('gmail') || s.includes('mail')) return 'gmail';
+  if (s.includes('gmail') || s.includes('mail') || s.includes('email')) return 'gmail';
   if (s.includes('meet')) return 'meet';
   if (s.includes('calendar')) return 'calendar';
   if (s.includes('form')) return 'forms';
   return s;
+}
+
+function isDriveFileTypeOrProduct(raw: string): boolean {
+  const s = (raw || '').toLowerCase().trim();
+  return (
+    s === 'drive_picker' ||
+    s === 'drive.file' ||
+    s.includes('picker') ||
+    s.includes('drive') ||
+    s.includes('sheet') ||
+    s.includes('spreadsheet') ||
+    s.includes('doc') ||
+    s.includes('document') ||
+    s.includes('slide') ||
+    s.includes('presentation') ||
+    s.includes('form') ||
+    s.includes('file')
+  );
+}
+
+function isGmailProduct(raw: string): boolean {
+  const s = (raw || '').toLowerCase().trim();
+  return s.includes('gmail') || s.includes('email') || s.includes('mail');
+}
+
+function formatFileSize(bytes: number): string {
+  if (!bytes || bytes === 0) return '0 B';
+  const k = 1024;
+  const sizes = ['B', 'KB', 'MB', 'GB'];
+  const i = Math.floor(Math.log(bytes) / Math.log(k));
+  return `${parseFloat((bytes / Math.pow(k, i)).toFixed(1))} ${sizes[i]}`;
+}
+
+function isFileProperty(key: string, prop: any): boolean {
+  const type = (prop?.type || '').toLowerCase();
+  const format = (prop?.format || '').toLowerCase();
+  const title = (prop?.title || '').toLowerCase();
+  const keyLower = key.toLowerCase();
+
+  return (
+    type === 'file' ||
+    type === 'image' ||
+    format === 'file' ||
+    format === 'image' ||
+    format === 'document' ||
+    (type === 'string' && (format === 'file' || keyLower.includes('file') || keyLower.includes('image') || title.includes('file') || title.includes('image')))
+  );
 }
 
 export function ToolDeployModal({ tool, isOpen, onClose, onDeploySuccess }: ToolDeployModalProps) {
@@ -65,20 +102,18 @@ export function ToolDeployModal({ tool, isOpen, onClose, onDeploySuccess }: Tool
 
   // Config data fields generated from tool schema
   const [configValues, setConfigValues] = useState<Record<string, any>>({});
+  const [touchedFields, setTouchedFields] = useState<Record<string, boolean>>({});
+  const [fileFieldInfos, setFileFieldInfos] = useState<Record<string, Array<{ name: string; size: number; type: string; previewUrl?: string; data?: string }>>>({});
+  const [dragOverField, setDragOverField] = useState<string | null>(null);
+  const [manualPathModes, setManualPathModes] = useState<Record<string, boolean>>({});
 
-  // 3 File access options: 'oauth_full' | 'granular_picker' | 'share_email'
-  const [fileAccessChoice, setFileAccessChoice] = useState<'oauth_full' | 'granular_picker' | 'share_email'>('share_email');
-  const [pickedGoogleFile, setPickedGoogleFile] = useState<GooglePickerDoc | null>(null);
-  const [emailCopied, setEmailCopied] = useState(false);
-
-  // 3 Email delivery options: 'oauth' | 'app_password' | 'platform_default'
-  const [emailChannel, setEmailChannel] = useState<'oauth' | 'app_password' | 'platform_default'>('platform_default');
+  // Unified Google Auth & Permissions State (defaulting to company_email)
+  const [emailChannel, setEmailChannel] = useState<GmailAuthMode>('company_email');
   const [appEmail, setAppEmail] = useState('');
   const [appPassword, setAppPassword] = useState('');
-  const [isOAuthGranted, setIsOAuthGranted] = useState(false);
-  const [oauthAccountEmail, setOauthAccountEmail] = useState('');
-  const [grantedProducts, setGrantedProducts] = useState<string[]>([]);
-  const [grantedScopes, setGrantedScopes] = useState<string[]>([]);
+  const [drivePickerEnabled, setDrivePickerEnabled] = useState(false);
+  const [pickedGoogleFile, setPickedGoogleFile] = useState<GooglePickerDoc | null>(null);
+  const [isAuthValid, setIsAuthValid] = useState(true);
 
   const [requiresHitl, setRequiresHitl] = useState(false);
   const [isDeploying, setIsDeploying] = useState(false);
@@ -86,27 +121,95 @@ export function ToolDeployModal({ tool, isOpen, onClose, onDeploySuccess }: Tool
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
 
-  // Sync user's granted Google products from status API
-  const syncUserOAuthStatus = useCallback(async () => {
-    if (!currentUserId || currentUserId === 'guest_user') return;
-    try {
-      const res = await apiClient.getGoogleOAuthStatus(currentUserId);
-      if (res.connected) {
-        setGrantedProducts(res.granted_products || []);
-        setGrantedScopes(res.granted_scopes || []);
-        if (res.email) setOauthAccountEmail(res.email);
-      } else {
-        setGrantedProducts([]);
-        setGrantedScopes([]);
-      }
-    } catch (e) {}
-  }, [currentUserId]);
-
-  useEffect(() => {
-    if (isOpen) {
-      syncUserOAuthStatus();
+  // Multiple files selection helper
+  const handleFilesSelect = useCallback((key: string, files: FileList | File[] | null, append = true) => {
+    if (!files || files.length === 0) {
+      setConfigValues((prev) => {
+        const copy = { ...prev };
+        delete copy[key];
+        return copy;
+      });
+      setFileFieldInfos((prev) => {
+        const copy = { ...prev };
+        delete copy[key];
+        return copy;
+      });
+      setTouchedFields((prev) => ({ ...prev, [key]: true }));
+      return;
     }
-  }, [isOpen, syncUserOAuthStatus]);
+
+    const fileList = Array.from(files);
+    const readPromises = fileList.map((file) => {
+      return new Promise<{ name: string; size: number; type: string; previewUrl?: string; data: string }>((resolve) => {
+        const reader = new FileReader();
+        reader.onload = () => {
+          const dataUrl = reader.result as string;
+          resolve({
+            name: file.name,
+            type: file.type || 'application/octet-stream',
+            size: file.size,
+            previewUrl: file.type.startsWith('image/') ? dataUrl : undefined,
+            data: dataUrl,
+          });
+        };
+        reader.readAsDataURL(file);
+      });
+    });
+
+    Promise.all(readPromises).then((newItems) => {
+      setFileFieldInfos((prev) => {
+        const existing = append ? (prev[key] || []) : [];
+        return { ...prev, [key]: [...existing, ...newItems] };
+      });
+
+      setConfigValues((prev) => {
+        const existing = append && Array.isArray(prev[key])
+          ? prev[key]
+          : prev[key] && typeof prev[key] === 'object' && prev[key].data
+          ? [prev[key]]
+          : [];
+        const combined = [...existing, ...newItems];
+        return {
+          ...prev,
+          [key]: combined.length === 1 ? combined[0] : combined,
+        };
+      });
+
+      setTouchedFields((prev) => ({ ...prev, [key]: true }));
+    });
+  }, []);
+
+  // Individual file removal helper
+  const handleRemoveFileItem = useCallback((key: string, index: number) => {
+    setFileFieldInfos((prev) => {
+      const existing = prev[key] || [];
+      const updated = existing.filter((_, idx) => idx !== index);
+      if (updated.length === 0) {
+        const copy = { ...prev };
+        delete copy[key];
+        return copy;
+      }
+      return { ...prev, [key]: updated };
+    });
+
+    setConfigValues((prev) => {
+      const existing = Array.isArray(prev[key])
+        ? prev[key]
+        : prev[key] && typeof prev[key] === 'object' && prev[key].data
+        ? [prev[key]]
+        : [];
+      const updated = existing.filter((_: any, idx: number) => idx !== index);
+      if (updated.length === 0) {
+        const copy = { ...prev };
+        delete copy[key];
+        return copy;
+      }
+      return {
+        ...prev,
+        [key]: updated.length === 1 ? updated[0] : updated,
+      };
+    });
+  }, []);
 
   // Initialize form values from tool schema when modal opens
   useEffect(() => {
@@ -116,19 +219,21 @@ export function ToolDeployModal({ tool, isOpen, onClose, onDeploySuccess }: Tool
         initial[key] = prop.default !== undefined ? prop.default : (prop.type === 'boolean' ? false : '');
       });
       setConfigValues(initial);
+      setTouchedFields({});
+      setFileFieldInfos({});
+      setDragOverField(null);
+      setManualPathModes({});
       setDeployment(null);
       setError(null);
-      setFileAccessChoice('share_email');
-      setPickedGoogleFile(null);
-      setEmailCopied(false);
-      setEmailChannel('platform_default');
+      setEmailChannel('company_email');
       setAppEmail('');
       setAppPassword('');
       setRequiresHitl(false);
+      setPickedGoogleFile(null);
     }
   }, [tool, isOpen]);
 
-  // Product Detection & Dynamic OAuth Scope Calculation
+  // Product Detection
   const toolDetected: string[] = (tool?.google_products && tool.google_products.length > 0)
     ? tool.google_products
     : (tool?.google_products_detected && tool.google_products_detected.length > 0)
@@ -136,119 +241,100 @@ export function ToolDeployModal({ tool, isOpen, onClose, onDeploySuccess }: Tool
       : [];
 
   const titleDescScan = `${tool?.title || ''} ${tool?.description || ''} ${tool?.specification_summary || ''}`.toLowerCase();
-  const toolFinalProductsSet = new Set<string>();
-  toolDetected.forEach((p: string) => {
-    const norm = normalizeGoogleProduct(p);
-    if (norm) toolFinalProductsSet.add(norm);
-  });
+  
+  // Check for any file-type properties in tool schema
+  const hasSchemaFileProperty = Object.entries(tool?.form_schema?.properties || {}).some(([k, p]) => isFileProperty(k, p));
 
-  if (titleDescScan.includes('sheet')) toolFinalProductsSet.add('sheets');
-  if (titleDescScan.includes('drive')) toolFinalProductsSet.add('drive');
-  if (titleDescScan.includes('doc')) toolFinalProductsSet.add('docs');
-  if (titleDescScan.includes('meet')) toolFinalProductsSet.add('meet');
-  if (titleDescScan.includes('calendar')) toolFinalProductsSet.add('calendar');
-  if (titleDescScan.includes('forms') || titleDescScan.includes('form')) toolFinalProductsSet.add('forms');
-  if (titleDescScan.includes('gmail') || titleDescScan.includes('email') || titleDescScan.includes('mail')) toolFinalProductsSet.add('gmail');
+  const hasDriveProducts = toolDetected.some((p: string) => isDriveFileTypeOrProduct(p)) ||
+    titleDescScan.includes('sheet') ||
+    titleDescScan.includes('spreadsheet') ||
+    titleDescScan.includes('drive') ||
+    titleDescScan.includes('doc') ||
+    titleDescScan.includes('document') ||
+    titleDescScan.includes('slide') ||
+    titleDescScan.includes('presentation') ||
+    titleDescScan.includes('form') ||
+    hasSchemaFileProperty;
 
-  const finalProducts = Array.from(toolFinalProductsSet);
+  const hasGmail = toolDetected.some((p: string) => isGmailProduct(p)) ||
+    titleDescScan.includes('gmail') ||
+    titleDescScan.includes('email') ||
+    titleDescScan.includes('mail');
 
-  // File products (sheets, drive, docs) - strictly normalized to avoid duplicate badges
-  const fileProducts = finalProducts.filter((p) => ['sheets', 'drive', 'docs'].includes(p));
-  const hasFileProducts = fileProducts.length > 0;
+  // Universal permissions list: only Google Drive Picker for all drive file types & drive product, and Gmail for gmail
+  const displayGoogleProducts = useMemo(() => {
+    const list: string[] = [];
+    if (hasDriveProducts) list.push('drive_picker');
+    if (hasGmail) list.push('gmail');
+    return list;
+  }, [hasDriveProducts, hasGmail]);
 
-  // Gmail
-  const hasGmail = finalProducts.includes('gmail') || titleDescScan.includes('email') || titleDescScan.includes('mail');
-
-  // Other products (meet, calendar, forms)
-  const otherProducts = finalProducts.filter((p) => !['sheets', 'drive', 'docs', 'gmail'].includes(p));
-
-  // Dynamic Scope Construction
-  const scopeParts = ['https://www.googleapis.com/auth/userinfo.email', 'openid'];
-  const requiredOAuthProducts: string[] = [];
-
-  // 1. Gmail OAuth - check if already granted
-  const isGmailGranted = isProductGranted('gmail', grantedProducts, grantedScopes);
-  const emailNeedsOAuth = hasGmail && emailChannel === 'oauth' && !isGmailGranted;
-  if (emailNeedsOAuth) {
-    scopeParts.push('https://www.googleapis.com/auth/gmail.send');
-    if (!requiredOAuthProducts.includes('gmail')) requiredOAuthProducts.push('gmail');
-  }
-
-  // 2. File products OAuth
-  // Note: 'granular_picker' handles drive.file authorization directly inside GoogleDrivePicker component.
-  // Only 'oauth_full' requires broad scopes at deployment level if not already granted.
-  let fileNeedsOAuth = false;
-  if (hasFileProducts && fileAccessChoice === 'oauth_full') {
-    fileProducts.forEach((p) => {
-      if (!isProductGranted(p, grantedProducts, grantedScopes)) {
-        fileNeedsOAuth = true;
-        if (p === 'sheets') scopeParts.push('https://www.googleapis.com/auth/spreadsheets');
-        if (p === 'drive') scopeParts.push('https://www.googleapis.com/auth/drive');
-        if (p === 'docs') scopeParts.push('https://www.googleapis.com/auth/documents');
-        if (!requiredOAuthProducts.includes(p)) requiredOAuthProducts.push(p);
-      }
-    });
-  }
-
-  // 3. Other products (e.g. meet, calendar, forms)
-  let otherNeedsOAuth = false;
-  otherProducts.forEach((p) => {
-    if (!isProductGranted(p, grantedProducts, grantedScopes)) {
-      otherNeedsOAuth = true;
-      if (p === 'meet') {
-        scopeParts.push('https://www.googleapis.com/auth/meetings.space.created');
-        if (!requiredOAuthProducts.includes('meet')) requiredOAuthProducts.push('meet');
-      }
-      if (p === 'calendar') {
-        scopeParts.push('https://www.googleapis.com/auth/calendar.events');
-        if (!requiredOAuthProducts.includes('calendar')) requiredOAuthProducts.push('calendar');
-      }
-      if (p === 'forms') {
-        scopeParts.push('https://www.googleapis.com/auth/forms.body');
-        if (!requiredOAuthProducts.includes('forms')) requiredOAuthProducts.push('forms');
-      }
+  // Auto-enable drive picker if tool detects drive file types or product
+  useEffect(() => {
+    if (isOpen && hasDriveProducts) {
+      setDrivePickerEnabled(true);
     }
-  });
+  }, [isOpen, hasDriveProducts]);
 
-  const computedScope = Array.from(new Set(scopeParts)).join(' ');
-  const needsOAuth = emailNeedsOAuth || fileNeedsOAuth || otherNeedsOAuth;
+  // Required Field Validation
+  const properties = tool?.form_schema?.properties || {};
+  const requiredKeys = tool?.form_schema?.required || [];
+
+  const missingRequiredKeys = useMemo(() => {
+    return requiredKeys.filter((key) => {
+      const val = configValues[key];
+      return val === undefined || val === null || String(val).trim() === '';
+    });
+  }, [requiredKeys, configValues]);
+
+  const areAllRequiredFieldsFilled = missingRequiredKeys.length === 0;
 
   if (!isOpen || !tool) return null;
 
   const handleDeploy = async (e: React.FormEvent) => {
     e.preventDefault();
+
+    if (!isAuthValid) {
+      appToast.warning('Verification Needed', {
+        description: 'Please complete the Google authentication / permission verification.',
+      });
+      return;
+    }
+
     setIsDeploying(true);
     setError(null);
 
     try {
       const effectiveEmail = emailChannel === 'app_password'
         ? appEmail.trim()
-        : (emailChannel === 'oauth' ? (oauthAccountEmail || user?.primaryEmailAddress?.emailAddress || '') : (user?.primaryEmailAddress?.emailAddress || ''));
+        : (user?.primaryEmailAddress?.emailAddress || '');
 
-      const mappedEmailService = emailChannel === 'oauth'
+      const isGmailActive = emailChannel === 'oauth';
+      const mappedEmailService = isGmailActive
         ? 'gmail'
         : emailChannel === 'app_password'
         ? 'google_app_password'
+        : emailChannel === 'company_email'
+        ? 'company_email'
         : (hasGmail ? 'platform_default' : 'none');
+
+      const isDriveActive = drivePickerEnabled;
+      const mappedFileChoice = isDriveActive ? 'granular_picker' : 'none';
 
       const configData: Record<string, any> = {
         ...configValues,
         email_service: mappedEmailService,
         email_channel_choice: emailChannel,
-        file_access_choice: hasFileProducts ? fileAccessChoice : 'none',
-        file_products: fileProducts,
-        oauth_scope: computedScope,
+        file_access_choice: mappedFileChoice,
+        file_products: isDriveActive && hasDriveProducts ? ['drive_picker'] : [],
         user_email: effectiveEmail,
         personal_email: effectiveEmail,
         gmail_app_email: appEmail.trim(),
         gmail_app_password: appPassword.trim(),
-        oauth_granted: needsOAuth ? isOAuthGranted : true,
-        oauth_provider: needsOAuth ? 'google' : 'none',
-        oauth_email: oauthAccountEmail || effectiveEmail,
-        google_file_id: pickedGoogleFile?.id,
-        google_file_name: pickedGoogleFile?.name,
-        google_file_mime: pickedGoogleFile?.mimeType,
-        google_file_url: pickedGoogleFile?.url,
+        google_file_id: isDriveActive ? pickedGoogleFile?.id : undefined,
+        google_file_name: isDriveActive ? pickedGoogleFile?.name : undefined,
+        google_file_mime: isDriveActive ? pickedGoogleFile?.mimeType : undefined,
+        google_file_url: isDriveActive ? pickedGoogleFile?.url : undefined,
       };
 
       const res = await apiClient.deployTool({
@@ -262,11 +348,17 @@ export function ToolDeployModal({ tool, isOpen, onClose, onDeploySuccess }: Tool
       });
 
       setDeployment(res);
+      appToast.success('Tool Instance Deployed!', {
+        description: `Dedicated automation webhook generated for "${tool.title}".`,
+      });
+
       if (onDeploySuccess) {
         onDeploySuccess(res);
       }
     } catch (err: any) {
-      setError(err.message || 'Failed to deploy tool instance.');
+      const msg = err.message || 'Failed to deploy tool instance.';
+      setError(msg);
+      appToast.error('Deployment Failed', { description: msg });
     } finally {
       setIsDeploying(false);
     }
@@ -285,6 +377,7 @@ export function ToolDeployModal({ tool, isOpen, onClose, onDeploySuccess }: Tool
     if (!webhookUrl) return;
     navigator.clipboard.writeText(webhookUrl);
     setCopied(true);
+    appToast.info('Webhook Copied', { description: 'Inbound webhook URL copied to clipboard.' });
     setTimeout(() => setCopied(false), 2000);
   };
 
@@ -299,8 +392,7 @@ export function ToolDeployModal({ tool, isOpen, onClose, onDeploySuccess }: Tool
     onClose();
   };
 
-  const properties = tool.form_schema?.properties || {};
-  const requiredKeys = tool.form_schema?.required || [];
+  const isSubmitDisabled = isDeploying || !isAuthValid;
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-md overflow-y-auto">
@@ -338,17 +430,43 @@ export function ToolDeployModal({ tool, isOpen, onClose, onDeploySuccess }: Tool
           {!deployment ? (
             <form onSubmit={handleDeploy} className="space-y-6">
               {/* Tool summary card */}
-              <div className="p-3.5 rounded-xl bg-slate-950/70 border border-slate-800 text-xs">
-                <span className="text-[10px] font-mono text-indigo-400 uppercase tracking-wider block mb-1">
-                  Target AI Tool
-                </span>
-                <p className="font-semibold text-slate-100">{tool.title}</p>
-                <p className="text-slate-400 text-[11px] mt-0.5 line-clamp-2">
-                  {tool.description}
-                </p>
+              <div className="p-3.5 rounded-xl bg-slate-950/70 border border-slate-800 text-xs space-y-2.5">
+                <div>
+                  <span className="text-[10px] font-mono text-indigo-400 uppercase tracking-wider block mb-1">
+                    Target AI Tool
+                  </span>
+                  <p className="font-semibold text-slate-100">{tool.title}</p>
+                  <p className="text-slate-400 text-[11px] mt-0.5 leading-relaxed whitespace-pre-wrap">
+                    {tool.description}
+                  </p>
+                </div>
+
+                {tool.tasks && (
+                  <div className="pt-2 border-t border-slate-800/80">
+                    <span className="text-[10px] font-mono text-emerald-400 uppercase tracking-wider block mb-1.5 font-semibold">
+                      Execution Tasks
+                    </span>
+                    <div className="space-y-1">
+                      {tool.tasks
+                        .split('\n')
+                        .map((line: string) => line.trim())
+                        .filter(Boolean)
+                        .map((task: string, idx: number) => (
+                          <div key={idx} className="flex items-start gap-2 text-xs text-slate-300">
+                            <span className="w-3.5 h-3.5 rounded-full bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 flex items-center justify-center text-[9px] font-mono shrink-0 mt-0.5">
+                              {idx + 1}
+                            </span>
+                            <span className="leading-relaxed text-slate-200">
+                              {task.replace(/^[-*•]\s*/, '').replace(/^\d+[\.\)]\s*/, '').trim()}
+                            </span>
+                          </div>
+                        ))}
+                    </div>
+                  </div>
+                )}
               </div>
 
-              {/* Inbound Webhook Endpoint */}
+              {/* Inbound Webhook Endpoint Preview */}
               {activeWebhookUrl && (
                 <div className="p-3.5 rounded-xl bg-slate-950/70 border border-slate-800 space-y-2">
                   <div className="flex items-center justify-between">
@@ -389,453 +507,321 @@ export function ToolDeployModal({ tool, isOpen, onClose, onDeploySuccess }: Tool
                 </div>
               )}
 
-              {/* Dynamic Input Properties from Schema */}
+              {/* Dynamic Input Properties from Schema with Required Field Highlighting */}
               {Object.keys(properties).length > 0 && (
                 <div className="space-y-3">
-                  <h4 className="text-xs font-bold text-slate-200 uppercase tracking-wider">
-                    Deployment Configuration Parameters
-                  </h4>
+                  <div className="flex items-center justify-between">
+                    <h4 className="text-xs font-bold text-slate-200 uppercase tracking-wider">
+                      Deployment Configuration Parameters
+                    </h4>
+                    {requiredKeys.length > 0 && (
+                      <span className="text-[10px] text-slate-400 font-mono">
+                        Optional for deployment • Required at execution
+                      </span>
+                    )}
+                  </div>
+
                   <div className="grid grid-cols-1 gap-3.5 p-4 rounded-xl bg-slate-950/50 border border-slate-800">
-                    {Object.entries(properties).map(([key, prop]) => (
-                      <div key={key}>
-                        <label className="block text-xs font-semibold text-slate-300 mb-1">
-                          {prop.title || key}
-                          {requiredKeys.includes(key) && (
-                            <span className="text-indigo-400 ml-1">*</span>
-                          )}
-                        </label>
-                        {prop.type === 'boolean' ? (
-                          <label className="flex items-center gap-2 cursor-pointer mt-1">
+                    {Object.entries(properties).map(([key, prop]) => {
+                      const isRequired = requiredKeys.includes(key);
+                      const val = configValues[key];
+                      const isFilled =
+                        val !== undefined &&
+                        val !== null &&
+                        (typeof val === 'object'
+                          ? Boolean(val.data || val.name || val.file_path || Object.keys(val).length > 0)
+                          : String(val).trim() !== '');
+                      const isMissing = isRequired && !isFilled;
+
+                      return (
+                        <div key={key}>
+                          <div className="flex items-center justify-between mb-1">
+                            <label className="text-xs font-semibold text-slate-300 flex items-center gap-1">
+                              <span>{prop.title || key}</span>
+                              {isRequired && <span className="text-indigo-400 font-bold">*</span>}
+                            </label>
+                            {isRequired && (
+                              <span
+                                className={`text-[10px] font-mono px-2 py-0.5 rounded-full border transition-colors ${
+                                  isFilled
+                                    ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/25'
+                                    : 'bg-indigo-500/15 text-indigo-300 border-indigo-500/30'
+                                }`}
+                              >
+                                {isFilled ? 'Filled ✓' : 'Required at Execution'}
+                              </span>
+                            )}
+                          </div>
+
+                          {prop.type === 'boolean' ? (
+                            <label className="flex items-center gap-2 cursor-pointer mt-1">
+                              <input
+                                type="checkbox"
+                                checked={!!configValues[key]}
+                                onChange={(e) =>
+                                  setConfigValues((prev) => ({
+                                    ...prev,
+                                    [key]: e.target.checked,
+                                  }))
+                                }
+                                className="w-4 h-4 rounded text-indigo-600 bg-slate-900 border-slate-700"
+                              />
+                              <span className="text-xs text-slate-300">Enable</span>
+                            </label>
+                          ) : isFileProperty(key, prop) ? (
+                            <div className="space-y-2 mt-1">
+                              {manualPathModes[key] ? (
+                                <div className="space-y-1.5">
+                                  <div className="flex items-center justify-between">
+                                    <span className="text-[11px] text-slate-400">File path or URL:</span>
+                                    <button
+                                      type="button"
+                                      onClick={() => setManualPathModes((prev) => ({ ...prev, [key]: false }))}
+                                      className="text-[11px] text-indigo-400 hover:text-indigo-300 font-medium underline"
+                                    >
+                                      Switch to File Upload
+                                    </button>
+                                  </div>
+                                  <input
+                                    type="text"
+                                    value={
+                                      typeof configValues[key] === 'string'
+                                        ? configValues[key]
+                                        : configValues[key]?.name || configValues[key]?.data || ''
+                                    }
+                                    onChange={(e) =>
+                                      setConfigValues((prev) => ({
+                                        ...prev,
+                                        [key]: e.target.value,
+                                      }))
+                                    }
+                                    onBlur={() => setTouchedFields((prev) => ({ ...prev, [key]: true }))}
+                                    placeholder={`Enter ${prop.title || key} path or URL...`}
+                                    className={`w-full px-3 py-2 rounded-xl text-xs transition-colors focus:outline-none ${
+                                      isMissing
+                                        ? 'bg-rose-950/20 border border-rose-500/80 text-white placeholder:text-rose-300/40 ring-1 ring-rose-500/30 focus:border-rose-500'
+                                        : 'bg-slate-900 border border-slate-700/80 text-slate-200 focus:border-indigo-500'
+                                    }`}
+                                  />
+                                </div>
+                              ) : (() => {
+                                const rawVal = configValues[key];
+                                const currentFiles = (fileFieldInfos[key] && fileFieldInfos[key].length > 0)
+                                  ? fileFieldInfos[key]
+                                  : Array.isArray(rawVal) && rawVal.length > 0
+                                  ? rawVal.map((v: any) => ({
+                                      name: v?.name || 'Attached file',
+                                      size: v?.size || 0,
+                                      type: v?.type || '',
+                                      previewUrl: typeof v?.data === 'string' && v.data.startsWith('data:image') ? v.data : undefined,
+                                      data: typeof v?.data === 'string' ? v.data : '',
+                                    }))
+                                  : rawVal && typeof rawVal === 'object' && (rawVal.data || rawVal.name)
+                                  ? [{
+                                      name: rawVal.name || 'Attached file',
+                                      size: rawVal.size || 0,
+                                      type: rawVal.type || '',
+                                      previewUrl: typeof rawVal.data === 'string' && rawVal.data.startsWith('data:image') ? rawVal.data : undefined,
+                                      data: typeof rawVal.data === 'string' ? rawVal.data : '',
+                                    }]
+                                  : [];
+
+                                return currentFiles.length > 0 ? (
+                                  /* File Attached Preview Card List */
+                                  <div className="space-y-2">
+                                    <div className="space-y-1.5 max-h-56 overflow-y-auto pr-1">
+                                      {currentFiles.map((fileItem, fIdx) => (
+                                        <div
+                                          key={`${fileItem.name}-${fIdx}`}
+                                          className="flex items-center justify-between p-2.5 rounded-xl bg-slate-900 border border-slate-700/80 gap-3 hover:border-slate-600 transition-colors"
+                                        >
+                                          <div className="flex items-center gap-3 min-w-0">
+                                            {fileItem.previewUrl ? (
+                                              <img
+                                                src={fileItem.previewUrl}
+                                                alt={fileItem.name}
+                                                className="w-10 h-10 rounded-lg object-cover border border-slate-700 shrink-0 bg-slate-950"
+                                              />
+                                            ) : (
+                                              <div className="w-10 h-10 rounded-lg bg-indigo-500/10 border border-indigo-500/20 text-indigo-400 flex items-center justify-center shrink-0">
+                                                <FileText className="w-5 h-5" />
+                                              </div>
+                                            )}
+                                            <div className="min-w-0">
+                                              <p className="text-xs font-semibold text-slate-100 truncate max-w-[220px] sm:max-w-xs" title={fileItem.name}>
+                                                {fileItem.name}
+                                              </p>
+                                              <div className="flex items-center gap-2 mt-0.5">
+                                                <span className="text-[10px] text-slate-400">
+                                                  {fileItem.size ? formatFileSize(fileItem.size) : 'Ready'}
+                                                </span>
+                                                <span className="text-[10px] text-emerald-400 font-medium">✓ Ready to process</span>
+                                              </div>
+                                            </div>
+                                          </div>
+                                          <div className="flex items-center gap-1.5 shrink-0">
+                                            <button
+                                              type="button"
+                                              onClick={() => handleRemoveFileItem(key, fIdx)}
+                                              className="p-1.5 rounded-lg text-slate-400 hover:text-rose-400 hover:bg-rose-500/10 transition-colors"
+                                              title="Remove file"
+                                            >
+                                              <Trash2 className="w-4 h-4" />
+                                            </button>
+                                          </div>
+                                        </div>
+                                      ))}
+                                    </div>
+
+                                    <div className="flex items-center justify-between pt-1">
+                                      <label className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-800/80 hover:bg-slate-800 border border-slate-700/60 text-indigo-400 hover:text-indigo-300 text-xs font-medium cursor-pointer transition-colors">
+                                        <UploadCloud className="w-3.5 h-3.5" />
+                                        <span>+ Add more files</span>
+                                        <input
+                                          type="file"
+                                          multiple
+                                          accept={(prop.title || key).toLowerCase().includes('image') || (prop.format || '').toLowerCase() === 'image' ? 'image/*' : 'image/*,.pdf,.doc,.docx,.txt,.csv'}
+                                          onChange={(e) => {
+                                            if (e.target.files && e.target.files.length > 0) {
+                                              handleFilesSelect(key, e.target.files, true);
+                                            }
+                                          }}
+                                          className="hidden"
+                                        />
+                                      </label>
+                                      <button
+                                        type="button"
+                                        onClick={() => handleFilesSelect(key, null)}
+                                        className="text-xs text-rose-400 hover:text-rose-300 transition-colors"
+                                      >
+                                        Clear all ({currentFiles.length})
+                                      </button>
+                                    </div>
+                                  </div>
+                                ) : (
+                                  /* Drag and Drop Upload Area */
+                                  <div>
+                                    <label
+                                      htmlFor={`file-upload-${key}`}
+                                      onDragOver={(e) => {
+                                        e.preventDefault();
+                                        setDragOverField(key);
+                                      }}
+                                      onDragLeave={() => setDragOverField(null)}
+                                      onDrop={(e) => {
+                                        e.preventDefault();
+                                        setDragOverField(null);
+                                        if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+                                          handleFilesSelect(key, e.dataTransfer.files, true);
+                                        }
+                                      }}
+                                      className={`flex flex-col items-center justify-center p-5 rounded-xl border border-dashed transition-all cursor-pointer ${
+                                        dragOverField === key
+                                          ? 'border-indigo-500 bg-indigo-500/10 scale-[1.01]'
+                                          : isMissing
+                                          ? 'border-rose-500/80 bg-rose-950/20 ring-1 ring-rose-500/30'
+                                          : 'border-slate-700/80 hover:border-indigo-500/60 bg-slate-900/60 hover:bg-slate-900'
+                                      }`}
+                                    >
+                                      <input
+                                        id={`file-upload-${key}`}
+                                        type="file"
+                                        multiple
+                                        accept={(prop.title || key).toLowerCase().includes('image') || (prop.format || '').toLowerCase() === 'image' ? 'image/*' : 'image/*,.pdf,.doc,.docx,.txt,.csv'}
+                                        onChange={(e) => {
+                                          if (e.target.files && e.target.files.length > 0) {
+                                            handleFilesSelect(key, e.target.files, true);
+                                          }
+                                        }}
+                                        className="hidden"
+                                      />
+                                      <div className="w-10 h-10 rounded-xl bg-indigo-500/10 border border-indigo-500/20 text-indigo-400 flex items-center justify-center mb-2 shadow-sm shadow-indigo-500/10">
+                                        {(prop.title || key).toLowerCase().includes('image') ? (
+                                          <ImageIcon className="w-5 h-5" />
+                                        ) : (
+                                          <UploadCloud className="w-5 h-5" />
+                                        )}
+                                      </div>
+                                      <p className="text-xs text-slate-200 font-medium">
+                                        <span className="text-indigo-400 hover:underline">Click to upload</span> or drag and drop
+                                      </p>
+                                      <p className="text-[11px] text-slate-400 mt-0.5">
+                                        {(prop.title || key).toLowerCase().includes('image')
+                                          ? 'Select one or multiple images (PNG, JPG, WEBP, GIF)'
+                                          : 'Select one or multiple files (Images, PDFs, or documents)'}
+                                      </p>
+                                    </label>
+                                    <div className="flex justify-end mt-1">
+                                      <button
+                                        type="button"
+                                        onClick={() => setManualPathModes((prev) => ({ ...prev, [key]: true }))}
+                                        className="text-[10px] text-slate-500 hover:text-slate-300 transition-colors"
+                                      >
+                                        or enter file path / URL directly
+                                      </button>
+                                    </div>
+                                  </div>
+                                );
+                              })()}
+                            </div>
+                          ) : (
                             <input
-                              type="checkbox"
-                              checked={!!configValues[key]}
+                              type={prop.type === 'number' ? 'number' : 'text'}
+                              value={configValues[key] !== undefined ? configValues[key] : ''}
                               onChange={(e) =>
                                 setConfigValues((prev) => ({
                                   ...prev,
-                                  [key]: e.target.checked,
+                                  [key]: prop.type === 'number' ? (e.target.value === '' ? '' : Number(e.target.value)) : e.target.value,
                                 }))
                               }
-                              className="w-4 h-4 rounded text-indigo-600 bg-slate-900 border-slate-700"
+                              onBlur={() => setTouchedFields((prev) => ({ ...prev, [key]: true }))}
+                              placeholder={`Enter ${prop.title || key}...`}
+                              required={isRequired}
+                              className={`w-full px-3 py-2 rounded-xl text-xs transition-colors focus:outline-none ${
+                                isMissing
+                                  ? 'bg-rose-950/20 border border-rose-500/80 text-white placeholder:text-rose-300/40 ring-1 ring-rose-500/30 focus:border-rose-500'
+                                  : 'bg-slate-900 border border-slate-700/80 text-slate-200 focus:border-indigo-500'
+                              }`}
                             />
-                            <span className="text-xs text-slate-300">Enable</span>
-                          </label>
-                        ) : (
-                          <input
-                            type={prop.type === 'number' ? 'number' : 'text'}
-                            value={configValues[key] !== undefined ? configValues[key] : ''}
-                            onChange={(e) =>
-                              setConfigValues((prev) => ({
-                                ...prev,
-                                [key]: prop.type === 'number' ? (e.target.value === '' ? '' : Number(e.target.value)) : e.target.value,
-                              }))
-                            }
-                            placeholder={`Enter ${prop.title || key}...`}
-                            required={requiredKeys.includes(key)}
-                            className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-700/80 text-xs text-slate-200 focus:outline-none focus:border-indigo-500"
-                          />
-                        )}
-                        {prop.description && (
-                          <p className="text-[11px] text-slate-400 mt-1">{prop.description}</p>
-                        )}
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
+                          )}
 
-              {/* Google Workspace File Access (Sheets, Drive, Docs) */}
-              {hasFileProducts && (
-                <div className="space-y-3">
-                  <div className="flex items-center justify-between">
-                    <h4 className="text-xs font-bold text-slate-200 uppercase tracking-wider flex items-center gap-2">
-                      <FolderCheck className="w-4 h-4 text-indigo-400" />
-                      <span>Google Workspace File Access</span>
-                    </h4>
-                    <div className="flex items-center gap-1">
-                      {fileProducts.map((p) => (
-                        <span
-                          key={p}
-                          className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-indigo-500/10 text-indigo-300 border border-indigo-500/20"
-                        >
-                          {formatProductName(p)}
-                        </span>
-                      ))}
-                    </div>
-                  </div>
-                  <p className="text-[11px] text-slate-400">
-                    Choose how this tool instance should access your Google Sheets, Docs, or Drive files:
-                  </p>
-
-                  <div className="grid grid-cols-1 gap-2.5">
-                    {/* Option 1: Total Access from Consent Screen */}
-                    <label
-                      className={`flex items-start gap-3 p-3.5 rounded-xl border cursor-pointer transition-all ${
-                        fileAccessChoice === 'oauth_full'
-                          ? 'bg-indigo-950/40 border-indigo-500 ring-1 ring-indigo-500'
-                          : 'bg-slate-950/50 border-slate-800 hover:border-slate-700'
-                      }`}
-                    >
-                      <input
-                        type="radio"
-                        name="fileAccessChoice"
-                        value="oauth_full"
-                        checked={fileAccessChoice === 'oauth_full'}
-                        onChange={() => setFileAccessChoice('oauth_full')}
-                        className="mt-0.5 text-indigo-600 focus:ring-0 bg-slate-900 border-slate-700"
-                      />
-                      <div>
-                        <span className="text-xs font-semibold text-white block">
-                          Total Access from Consent Screen
-                        </span>
-                        <span className="text-[11px] text-slate-400">
-                          Grants full read/write access to {fileProducts.map(formatProductName).join(', ')} directly through Google OAuth consent.
-                        </span>
-                      </div>
-                    </label>
-
-                    {/* Option 2: Granular Access with Picker */}
-                    <div
-                      className={`p-3.5 rounded-xl border transition-all ${
-                        fileAccessChoice === 'granular_picker'
-                          ? 'bg-indigo-950/40 border-indigo-500 ring-1 ring-indigo-500'
-                          : 'bg-slate-950/50 border-slate-800 hover:border-slate-700'
-                      }`}
-                    >
-                      <label className="flex items-start gap-3 cursor-pointer">
-                        <input
-                          type="radio"
-                          name="fileAccessChoice"
-                          value="granular_picker"
-                          checked={fileAccessChoice === 'granular_picker'}
-                          onChange={() => setFileAccessChoice('granular_picker')}
-                          className="mt-0.5 text-indigo-600 focus:ring-0 bg-slate-900 border-slate-700"
-                        />
-                        <div>
-                          <span className="text-xs font-semibold text-white block">
-                            Granular Access with Google Drive Picker
-                          </span>
-                          <span className="text-[11px] text-slate-400">
-                            Limits authorization strictly to the specific files or spreadsheets you explicitly select via Google Drive Picker.
-                          </span>
-                        </div>
-                      </label>
-
-                      {fileAccessChoice === 'granular_picker' && (
-                        <div className="mt-3 pt-3 border-t border-slate-800/80">
-                          <GoogleDrivePicker
-                            userId={currentUserId}
-                            viewMimeTypes="application/vnd.google-apps.spreadsheet"
-                            supportDrives={true}
-                            showUploadView={false}
-                            buttonLabel="Select Spreadsheet from Google Drive"
-                            selectedFile={pickedGoogleFile}
-                            onFilePicked={(doc) => {
-                              if (doc.mimeType === 'application/vnd.google-apps.folder' || (doc as any).type === 'folder') {
-                                setError('Folders cannot be selected. Please choose a Google Sheet.');
-                                return;
-                              }
-                              if (!doc.mimeType.includes('spreadsheet')) {
-                                setError('Only Google Spreadsheets can be selected.');
-                                return;
-                              }
-                              setError(null);
-                              setPickedGoogleFile(doc);
-                              setConfigValues((prev) => ({
-                                ...prev,
-                                google_file_id: doc.id,
-                                google_file_name: doc.name,
-                                google_file_mime: doc.mimeType,
-                                google_file_url: doc.url,
-                              }));
-                            }}
-                            onClearSelection={() => {
-                              setPickedGoogleFile(null);
-                              setConfigValues((prev) => {
-                                const next = { ...prev };
-                                delete next.google_file_id;
-                                delete next.google_file_name;
-                                delete next.google_file_mime;
-                                delete next.google_file_url;
-                                return next;
-                              });
-                            }}
-                          />
-                        </div>
-                      )}
-                    </div>
-
-                    {/* Option 3: Share File with Working Email */}
-                    <div
-                      className={`p-3.5 rounded-xl border transition-all ${
-                        fileAccessChoice === 'share_email'
-                          ? 'bg-indigo-950/40 border-indigo-500 ring-1 ring-indigo-500'
-                          : 'bg-slate-950/50 border-slate-800 hover:border-slate-700'
-                      }`}
-                    >
-                      <label className="flex items-start gap-3 cursor-pointer">
-                        <input
-                          type="radio"
-                          name="fileAccessChoice"
-                          value="share_email"
-                          checked={fileAccessChoice === 'share_email'}
-                          onChange={() => setFileAccessChoice('share_email')}
-                          className="mt-0.5 text-indigo-600 focus:ring-0 bg-slate-900 border-slate-700"
-                        />
-                        <div>
-                          <span className="text-xs font-semibold text-white block">
-                            Share File with Working Email (No Consent Screen Required)
-                          </span>
-                          <span className="text-[11px] text-slate-400">
-                            No OAuth consent screen needed. Share your Google Sheet or Doc with our service email.
-                          </span>
-                        </div>
-                      </label>
-
-                      {fileAccessChoice === 'share_email' && (
-                        <div className="pl-7 mt-3 pt-3 border-t border-slate-800/80 space-y-2.5">
-                          <div className="p-3 rounded-lg bg-slate-900/90 border border-slate-800 flex items-center justify-between gap-2">
-                            <div className="min-w-0">
-                              <span className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold block">
-                                Working Service Email (Editor Permission)
-                              </span>
-                              <code className="text-xs font-mono text-emerald-400 font-medium truncate block">
-                                narainad308@gmail.com
-                              </code>
+                          {isMissing && (
+                            <div className="flex items-center gap-1.5 mt-1 text-[11px] text-indigo-400 font-medium">
+                              <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                              <span>Required when executing the tool. You can configure it now or fill it during execution.</span>
                             </div>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                navigator.clipboard.writeText('narainad308@gmail.com');
-                                setEmailCopied(true);
-                                setTimeout(() => setEmailCopied(false), 2000);
-                              }}
-                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-medium transition-colors shrink-0"
-                            >
-                              {emailCopied ? (
-                                <>
-                                  <Check className="w-3.5 h-3.5" />
-                                  <span>Copied</span>
-                                </>
-                              ) : (
-                                <>
-                                  <Copy className="w-3.5 h-3.5" />
-                                  <span>Copy Email</span>
-                                </>
-                              )}
-                            </button>
-                          </div>
-                          <p className="text-[11px] text-slate-300">
-                            💡 <span className="font-semibold text-slate-200">How to share:</span> Open your Google Sheet or Doc, click the <span className="text-white font-semibold">Share</span> button, add <span className="font-mono text-emerald-300">narainad308@gmail.com</span> with <span className="text-white font-semibold">Editor</span> permissions.
-                          </p>
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                </div>
-              )}
+                          )}
 
-              {/* Other Google Products Integration Notice */}
-              {otherProducts.length > 0 && (
-                <div className="p-3.5 rounded-xl bg-indigo-950/40 border border-indigo-500/30 flex items-start gap-3">
-                  <div className="p-1.5 rounded-lg bg-indigo-600/20 text-indigo-400 shrink-0 mt-0.5">
-                    <ShieldCheck className="w-4 h-4" />
-                  </div>
-                  <div className="text-xs">
-                    <span className="font-bold text-white block">
-                      Required Google Integration: {otherProducts.map(formatProductName).join(', ')}
-                    </span>
-                    <p className="text-[11px] text-slate-300 mt-0.5 leading-relaxed">
-                      This tool integrates with {otherProducts.map(formatProductName).join(' and ')}. Permissions will be included in the Google OAuth authorization below.
-                    </p>
-                  </div>
-                </div>
-              )}
-
-              {/* Outbound Email Delivery Service (Gmail) */}
-              {hasGmail && (
-                <div className="space-y-3">
-                  <h4 className="text-xs font-bold text-slate-200 uppercase tracking-wider flex items-center gap-2">
-                    <Mail className="w-4 h-4 text-indigo-400" />
-                    <span>Outbound Email Delivery Service</span>
-                  </h4>
-                  <p className="text-[11px] text-slate-400">
-                    Select which account will dispatch outgoing emails (welcome emails, reports, alerts):
-                  </p>
-
-                  <div className="grid grid-cols-1 gap-2.5">
-                    {/* Option 1: Personal Account OAuth */}
-                    <label
-                      className={`flex items-start gap-3 p-3.5 rounded-xl border cursor-pointer transition-all ${
-                        emailChannel === 'oauth'
-                          ? 'bg-indigo-950/40 border-indigo-500 ring-1 ring-indigo-500'
-                          : 'bg-slate-950/50 border-slate-800 hover:border-slate-700'
-                      }`}
-                    >
-                      <input
-                        type="radio"
-                        name="emailChannel"
-                        value="oauth"
-                        checked={emailChannel === 'oauth'}
-                        onChange={() => setEmailChannel('oauth')}
-                        className="mt-0.5 text-indigo-600 focus:ring-0 bg-slate-900 border-slate-700"
-                      />
-                      <div className="w-full">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-xs font-semibold text-white block">
-                            Personal Google Account (via OAuth Authorization)
-                          </span>
-                          {isGmailGranted && (
-                            <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 flex items-center gap-1">
-                              <CheckCircle2 className="w-3 h-3" />
-                              <span>Authorized</span>
-                            </span>
+                          {prop.description && !isMissing && (
+                            <p className="text-[11px] text-slate-400 mt-1">{prop.description}</p>
                           )}
                         </div>
-                        <span className="text-[11px] text-slate-400 block mt-0.5">
-                          Dispatches emails directly from your personal Gmail address using user delegation token.
-                        </span>
-                        {emailChannel === 'oauth' && (
-                          <div className="mt-2 pt-2 border-t border-slate-800/80">
-                            {isGmailGranted ? (
-                              <div className="flex items-center gap-1.5 text-[11px] text-emerald-400 font-medium">
-                                <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                                <span>Gmail OAuth Connected ({oauthAccountEmail || 'Authorized'})</span>
-                              </div>
-                            ) : (
-                              <div className="flex items-center gap-1.5 text-[11px] text-amber-400 font-medium">
-                                <AlertCircle className="w-3.5 h-3.5 shrink-0" />
-                                <span>Gmail permission required below before deployment.</span>
-                              </div>
-                            )}
-                          </div>
-                        )}
-                      </div>
-                    </label>
-
-                    {/* Option 2: Provide App Password */}
-                    <label
-                      className={`flex items-start gap-3 p-3.5 rounded-xl border cursor-pointer transition-all ${
-                        emailChannel === 'app_password'
-                          ? 'bg-indigo-950/40 border-indigo-500 ring-1 ring-indigo-500'
-                          : 'bg-slate-950/50 border-slate-800 hover:border-slate-700'
-                      }`}
-                    >
-                      <input
-                        type="radio"
-                        name="emailChannel"
-                        value="app_password"
-                        checked={emailChannel === 'app_password'}
-                        onChange={() => setEmailChannel('app_password')}
-                        className="mt-0.5 text-indigo-600 focus:ring-0 bg-slate-900 border-slate-700"
-                      />
-                      <div className="w-full">
-                        <span className="text-xs font-semibold text-white block">
-                          Google Account App Password (Direct SMTP)
-                        </span>
-                        <span className="text-[11px] text-slate-400 block mb-2">
-                          Provide your Google email and generated 16-character Google App Password.
-                        </span>
-
-                        {emailChannel === 'app_password' && (
-                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 mt-2 pt-2 border-t border-slate-800">
-                            <div>
-                              <label className="block text-[11px] text-slate-300 mb-1">
-                                Google Account Email *
-                              </label>
-                              <input
-                                type="email"
-                                value={appEmail}
-                                onChange={(e) => setAppEmail(e.target.value)}
-                                placeholder="user@gmail.com"
-                                required={emailChannel === 'app_password'}
-                                className="w-full px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-xs text-white focus:outline-none focus:border-indigo-500"
-                              />
-                            </div>
-                            <div>
-                              <label className="block text-[11px] text-slate-300 mb-1">
-                                16-Character App Password *
-                              </label>
-                              <input
-                                type="password"
-                                value={appPassword}
-                                onChange={(e) => setAppPassword(e.target.value)}
-                                placeholder="xxxx xxxx xxxx xxxx"
-                                required={emailChannel === 'app_password'}
-                                className="w-full px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-xs text-white focus:outline-none focus:border-indigo-500"
-                              />
-                            </div>
-                          </div>
-                        )}
-                      </div>
-                    </label>
-
-                    {/* Option 3: Platform Default Account */}
-                    <label
-                      className={`flex items-start gap-3 p-3.5 rounded-xl border cursor-pointer transition-all ${
-                        emailChannel === 'platform_default'
-                          ? 'bg-indigo-950/40 border-indigo-500 ring-1 ring-indigo-500'
-                          : 'bg-slate-950/50 border-slate-800 hover:border-slate-700'
-                      }`}
-                    >
-                      <input
-                        type="radio"
-                        name="emailChannel"
-                        value="platform_default"
-                        checked={emailChannel === 'platform_default'}
-                        onChange={() => setEmailChannel('platform_default')}
-                        className="mt-0.5 text-indigo-600 focus:ring-0 bg-slate-900 border-slate-700"
-                      />
-                      <div>
-                        <span className="text-xs font-semibold text-white block">
-                          Platform Default Outbound Email (narainad308@gmail.com)
-                        </span>
-                        <span className="text-[11px] text-slate-400">
-                          Uses {COMPANY_NAME} managed infrastructure. No OAuth or credentials configuration needed.
-                        </span>
-                      </div>
-                    </label>
+                      );
+                    })}
                   </div>
                 </div>
               )}
 
-              {/* Google OAuth Authorization Section (if any product needs OAuth) */}
-              {needsOAuth && (
-                <div className="space-y-3 p-4 rounded-xl bg-slate-950/70 border border-slate-800">
-                  <div className="flex items-center justify-between">
-                    <h4 className="text-xs font-bold text-slate-200 uppercase tracking-wider flex items-center gap-2">
-                      <KeyRound className="w-4 h-4 text-indigo-400" />
-                      <span>Google OAuth Authorization Required</span>
-                    </h4>
-                    <div className="flex items-center gap-1 flex-wrap">
-                      {requiredOAuthProducts.map((p) => (
-                        <span
-                          key={p}
-                          className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-amber-500/10 text-amber-300 border border-amber-500/20"
-                        >
-                          {formatProductName(p)}
-                        </span>
-                      ))}
-                    </div>
-                  </div>
-                  <p className="text-[11px] text-slate-400">
-                    Authorize access to your Google account for {requiredOAuthProducts.map(formatProductName).join(', ')}:
-                  </p>
-
-                  <GoogleOAuthConsentButton
-                    userId={currentUserId}
-                    scope={computedScope}
-                    requiredProducts={requiredOAuthProducts}
-                    onStatusChange={(connected, email) => {
-                      setIsOAuthGranted(connected);
-                      if (email) setOauthAccountEmail(email);
-                    }}
-                    onSuccess={(email) => {
-                      setIsOAuthGranted(true);
-                      if (email) setOauthAccountEmail(email);
-                    }}
-                  />
-                </div>
-              )}
+              {/* Unified Google Auth & Permissions Manager Component */}
+              <div className="p-4 rounded-xl bg-slate-950/70 border border-slate-800 space-y-4">
+                <GoogleAuthIntegrationSection
+                  userId={currentUserId}
+                  products={displayGoogleProducts}
+                  emailChoice={emailChannel}
+                  setEmailChoice={setEmailChannel}
+                  appEmail={appEmail}
+                  setAppEmail={setAppEmail}
+                  appPassword={appPassword}
+                  setAppPassword={setAppPassword}
+                  drivePickerEnabled={drivePickerEnabled}
+                  setDrivePickerEnabled={setDrivePickerEnabled}
+                  pickedGoogleFile={pickedGoogleFile}
+                  setPickedGoogleFile={setPickedGoogleFile}
+                  showGmailSection={hasGmail}
+                  showDriveSection={hasDriveProducts}
+                  onAuthValidityChange={(valid) => setIsAuthValid(valid)}
+                />
+              </div>
 
               {/* Human-in-the-Loop (HITL) Deployment Gatekeeper */}
               <div className="p-4 rounded-xl bg-slate-950/70 border border-slate-800 space-y-2">
@@ -857,7 +843,7 @@ export function ToolDeployModal({ tool, isOpen, onClose, onDeploySuccess }: Tool
                       </span>
                     </div>
                     <p className="text-[11px] text-slate-400 mt-1">
-                      When enabled for this deployment, incoming webhooks and automated workflow runs will pause before executing external actions (e.g. sending emails, writing spreadsheets), sending you an approval notification.
+                      When enabled for this deployment, incoming webhooks and automated workflow runs will pause before executing external actions, sending you an approval notification.
                     </p>
                   </div>
                   <button
@@ -885,15 +871,10 @@ export function ToolDeployModal({ tool, isOpen, onClose, onDeploySuccess }: Tool
                 </div>
               )}
 
+              {/* Submit Button */}
               <button
                 type="submit"
-                disabled={
-                  isDeploying ||
-                  (needsOAuth && !isOAuthGranted) ||
-                  (hasGmail && emailChannel === 'oauth' && !isGmailGranted && !isOAuthGranted) ||
-                  (hasFileProducts && fileAccessChoice === 'granular_picker' && !pickedGoogleFile) ||
-                  (hasGmail && emailChannel === 'app_password' && (!appEmail.trim() || !appPassword.trim()))
-                }
+                disabled={isSubmitDisabled}
                 className="w-full inline-flex items-center justify-center gap-2 py-3 px-4 rounded-xl bg-gradient-to-r from-indigo-600 to-purple-600 hover:from-indigo-500 hover:to-purple-500 disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-bold shadow-lg shadow-indigo-600/25 transition-all active:scale-[0.99]"
               >
                 {isDeploying ? (
@@ -901,15 +882,10 @@ export function ToolDeployModal({ tool, isOpen, onClose, onDeploySuccess }: Tool
                     <Loader2 className="w-4 h-4 animate-spin" />
                     <span>Provisioning Instance...</span>
                   </>
-                ) : needsOAuth && !isOAuthGranted ? (
+                ) : !isAuthValid ? (
                   <>
-                    <Lock className="w-4 h-4 text-amber-300" />
-                    <span>Grant Google Consent ({requiredOAuthProducts.map(formatProductName).join(', ')}) to Deploy</span>
-                  </>
-                ) : hasFileProducts && fileAccessChoice === 'granular_picker' && !pickedGoogleFile ? (
-                  <>
-                    <FolderCheck className="w-4 h-4 text-amber-300" />
-                    <span>Select a File from Google Drive to Deploy</span>
+                    <KeyRound className="w-4 h-4 text-amber-300" />
+                    <span>Complete Google Authorization to Deploy</span>
                   </>
                 ) : (
                   <>
@@ -963,10 +939,28 @@ export function ToolDeployModal({ tool, isOpen, onClose, onDeploySuccess }: Tool
                 <span className="text-[10px] font-mono text-slate-400 uppercase tracking-wider block mb-1">
                   Active Deployment Configuration
                 </span>
-                <div className="flex justify-between">
+                <div className="flex justify-between items-center">
                   <span className="text-slate-400">Email Dispatch:</span>
-                  <span className="text-slate-200 capitalize">{emailChannel.replace('_', ' ')}</span>
+                  <span className="text-slate-200 capitalize flex items-center gap-1.5">
+                    {(emailChannel === 'oauth' || emailChannel === 'app_password') && (
+                      <img
+                        src="/google/Gmail_Logo_512px.webp"
+                        alt="Gmail"
+                        className="w-3.5 h-3.5 object-contain shrink-0"
+                      />
+                    )}
+                    <span>{emailChannel.replace('_', ' ')}</span>
+                  </span>
                 </div>
+                {drivePickerEnabled && pickedGoogleFile && (
+                  <div className="flex justify-between items-center">
+                    <span className="text-slate-400">Connected Drive File:</span>
+                    <span className="text-emerald-300 flex items-center gap-1.5 truncate max-w-[200px]">
+                      <HardDrive className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                      <span className="truncate">{pickedGoogleFile.name}</span>
+                    </span>
+                  </div>
+                )}
                 <div className="flex justify-between">
                   <span className="text-slate-400">Human-In-The-Loop:</span>
                   <span className={`font-semibold ${deployment.requires_hitl ? 'text-amber-300' : 'text-slate-300'}`}>

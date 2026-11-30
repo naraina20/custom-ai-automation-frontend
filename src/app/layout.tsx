@@ -5,7 +5,9 @@ import './globals.css';
 import { ParticlesBackground } from '@/components/ui/ParticlesBackground';
 import { NotificationProvider } from '@/lib/NotificationContext';
 import { GoogleAuthProvider } from '@/components/providers/GoogleAuthProvider';
+import { Toaster } from 'sonner';
 import { COMPANY_NAME, APP_TITLE, APP_DESCRIPTION } from '@/config/site';
+import { clerkDarkAppearance } from '@/lib/clerkAppearance';
 
 const inter = Inter({
   subsets: ['latin'],
@@ -22,12 +24,10 @@ export const metadata: Metadata = {
   description: APP_DESCRIPTION,
   icons: {
     icon: [
-      { url: '/favicon.svg', type: 'image/svg+xml' },
-      { url: '/icon.svg', type: 'image/svg+xml' },
-      { url: '/favicon.ico', sizes: 'any' },
+      { url: '/bodhixtech_logo.png', type: 'image/png' },
     ],
-    shortcut: '/favicon.svg',
-    apple: '/icon.svg',
+    shortcut: '/bodhixtech_logo.png',
+    apple: '/bodhixtech_logo.png',
   },
   openGraph: {
     title: APP_TITLE,
@@ -48,14 +48,7 @@ export default function RootLayout({
   children: React.ReactNode;
 }) {
   return (
-    <ClerkProvider
-      appearance={{
-        variables: {
-          colorPrimary: '#6366f1',
-          colorBackground: '#0d1117',
-        },
-      }}
-    >
+    <ClerkProvider appearance={clerkDarkAppearance}>
       <html lang="en" className={`dark ${inter.variable}`}>
         <body className="min-h-screen bg-[var(--background)] text-[var(--foreground)] antialiased font-sans selection:bg-indigo-500/30 selection:text-indigo-200">
           <ParticlesBackground />
@@ -64,6 +57,14 @@ export default function RootLayout({
               <div className="relative z-10 min-h-screen flex flex-col">
                 {children}
               </div>
+              <Toaster
+                position="bottom-right"
+                theme="dark"
+                toastOptions={{
+                  unstyled: true,
+                  className: 'flex justify-end w-full',
+                }}
+              />
             </GoogleAuthProvider>
           </NotificationProvider>
         </body>

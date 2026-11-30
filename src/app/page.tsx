@@ -3,7 +3,6 @@ import Link from 'next/link';
 import {
   Wrench,
   Scale,
-  Zap,
   ArrowRight,
   ShieldCheck,
   Sparkles,
@@ -113,8 +112,12 @@ export default function LandingPage() {
       {/* Top Navigation Bar */}
       <header className="h-16 border-b border-slate-800/80 bg-slate-950/70 backdrop-blur-xl px-6 md:px-12 flex items-center justify-between sticky top-0 z-50">
         <Link href="/" className="flex items-center gap-3 group">
-          <div className="w-9 h-9 rounded-xl bg-gradient-to-tr from-indigo-500 via-indigo-600 to-purple-600 flex items-center justify-center shadow-lg shadow-indigo-500/25 group-hover:scale-105 transition-transform duration-200">
-            <Zap className="w-5 h-5 text-white" />
+          <div className="w-9 h-9 rounded-xl overflow-hidden flex items-center justify-center p-0.5 bg-slate-900 border border-slate-800 shadow-lg shadow-indigo-500/10 group-hover:scale-105 transition-transform duration-200">
+            <img
+              src="/bodhixtech_logo.png"
+              alt={COMPANY_NAME}
+              className="w-full h-full object-contain"
+            />
           </div>
           <div>
             <span className="font-bold text-base tracking-tight bg-gradient-to-r from-white via-slate-100 to-slate-400 bg-clip-text text-transparent">
@@ -420,9 +423,17 @@ export default function LandingPage() {
       {/* Footer */}
       <footer className="border-t border-slate-800/80 bg-slate-950 py-8 px-6 text-center text-xs text-slate-500 space-y-3">
         <p>© 2026 {COMPANY_NAME}. Autonomous Agent Systems &amp; Statutory Tax Intelligence.</p>
-        <nav aria-label="Footer Links" className="flex items-center justify-center gap-4 text-[11px]">
+        <nav aria-label="Footer Links" className="flex items-center justify-center gap-4 text-[11px] flex-wrap">
           <Link href="/tools" className="hover:text-slate-300 transition-colors">
             AI Tools Gateway
+          </Link>
+          <span>•</span>
+          <Link href="/privacy-policy" className="hover:text-slate-300 transition-colors">
+            Privacy Policy
+          </Link>
+          <span>•</span>
+          <Link href="/terms-and-conditions" className="hover:text-slate-300 transition-colors">
+            Terms &amp; Conditions
           </Link>
           <span>•</span>
           <Link href="/chat" target="_blank" rel="noopener noreferrer" className="hover:text-slate-300 transition-colors">

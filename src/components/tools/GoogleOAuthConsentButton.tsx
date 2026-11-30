@@ -23,6 +23,38 @@ export interface GoogleOAuthConsentButtonProps {
   buttonLabel?: string;
 }
 
+function renderPublicProductIcon(prod: string) {
+  const p = prod.toLowerCase().trim();
+  if (p.includes('gmail') || p.includes('mail')) {
+    return (
+      <img
+        src="/google/Gmail_Logo_512px.webp"
+        alt="Gmail"
+        className="w-3 h-3 object-contain shrink-0"
+      />
+    );
+  }
+  if (p.includes('sheet')) {
+    return (
+      <img
+        src="/google/Google_Sheets_Logo_512px.png"
+        alt="Google Sheets"
+        className="w-3 h-3 object-contain shrink-0"
+      />
+    );
+  }
+  if (p.includes('calendar')) {
+    return (
+      <img
+        src="/google/Google_Calendar_Logo_512px.png"
+        alt="Google Calendar"
+        className="w-3 h-3 object-contain shrink-0"
+      />
+    );
+  }
+  return <KeyRound className="w-3 h-3 shrink-0" />;
+}
+
 export function formatProductName(prod: string): string {
   const p = prod.toLowerCase().trim();
   if (p.includes('sheet')) return 'Google Sheets';
@@ -305,9 +337,10 @@ export function GoogleOAuthConsentButton({
             {grantedProducts.map((p) => (
               <span
                 key={p}
-                className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/30"
+                className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 inline-flex items-center gap-1.5"
               >
-                {formatProductName(p)}
+                {renderPublicProductIcon(p)}
+                <span>{formatProductName(p)}</span>
               </span>
             ))}
           </div>
@@ -324,13 +357,14 @@ export function GoogleOAuthConsentButton({
                   Your connected Google account ({accountEmail}) lacks access to:{' '}
                   <strong>{missingProducts.map(formatProductName).join(', ')}</strong>.
                 </p>
-                <div className="flex items-center gap-1 flex-wrap">
+                <div className="flex items-center gap-1.5 flex-wrap">
                   {missingProducts.map((p) => (
                     <span
                       key={p}
-                      className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/30"
+                      className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/30 inline-flex items-center gap-1.5"
                     >
-                      +{formatProductName(p)}
+                      {renderPublicProductIcon(p)}
+                      <span>+{formatProductName(p)}</span>
                     </span>
                   ))}
                 </div>
