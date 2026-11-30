@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useUser } from '@clerk/nextjs';
 import { apiClient } from '@/lib/api-client';
@@ -51,7 +51,7 @@ interface CreateToolModalProps {
 interface EditableField {
   key: string;
   title: string;
-  type: 'string' | 'number' | 'boolean';
+  type: 'string' | 'number' | 'boolean' | 'file';
   description: string;
   required: boolean;
   defaultValue?: any;
@@ -86,6 +86,29 @@ function normalizeGoogleProduct(raw: string): string | null {
   if (s.includes('calendar')) return 'calendar';
   if (s.includes('form')) return 'forms';
   return s;
+}
+
+function isDriveFileTypeOrProduct(raw: string): boolean {
+  const s = (raw || '').toLowerCase().trim();
+  return (
+    s === 'drive_picker' ||
+    s === 'drive.file' ||
+    s.includes('picker') ||
+    s.includes('drive') ||
+    s.includes('sheet') ||
+    s.includes('spreadsheet') ||
+    s.includes('doc') ||
+    s.includes('document') ||
+    s.includes('slide') ||
+    s.includes('presentation') ||
+    s.includes('form') ||
+    s.includes('file')
+  );
+}
+
+function isGmailProduct(raw: string): boolean {
+  const s = (raw || '').toLowerCase().trim();
+  return s.includes('gmail') || s.includes('email') || s.includes('mail');
 }
 
 export function CreateToolModal({ isOpen, onClose, onSuccess }: CreateToolModalProps) {
@@ -601,31 +624,49 @@ export function CreateToolModal({ isOpen, onClose, onSuccess }: CreateToolModalP
       : (googleProductsDetected || []);
 
   const titleDescScan = `${createdTool?.title || ''} ${createdTool?.description || ''} ${createdTool?.specification_summary || ''}`.toLowerCase();
-  const step3FinalProductsSet = new Set<string>();
-  step3Detected.forEach((p: string) => {
-    const norm = normalizeGoogleProduct(p);
-    if (norm) step3FinalProductsSet.add(norm);
+
+  const hasSchemaFileProperty = Object.entries(createdTool?.form_schema?.properties || {}).some(([k, p]: [string, any]) => {
+    const type = (p?.type || '').toLowerCase();
+    const format = (p?.format || '').toLowerCase();
+    const title = (p?.title || '').toLowerCase();
+    const keyLower = k.toLowerCase();
+    return type === 'file' || type === 'image' || format === 'file' || format === 'image' || format === 'document' ||
+      (type === 'string' && (keyLower.includes('file') || keyLower.includes('image') || title.includes('file') || title.includes('image')));
   });
 
-  if (titleDescScan.includes('sheet')) step3FinalProductsSet.add('sheets');
-  if (titleDescScan.includes('drive')) step3FinalProductsSet.add('drive');
-  if (titleDescScan.includes('doc')) step3FinalProductsSet.add('docs');
-  if (titleDescScan.includes('meet')) step3FinalProductsSet.add('meet');
-  if (titleDescScan.includes('calendar')) step3FinalProductsSet.add('calendar');
-  if (titleDescScan.includes('forms') || titleDescScan.includes('form')) step3FinalProductsSet.add('forms');
-  if (titleDescScan.includes('gmail') || titleDescScan.includes('email') || titleDescScan.includes('mail')) step3FinalProductsSet.add('gmail');
+  const hasDriveProducts = step3Detected.some((p: string) => isDriveFileTypeOrProduct(p)) ||
+    titleDescScan.includes('sheet') ||
+    titleDescScan.includes('spreadsheet') ||
+    titleDescScan.includes('drive') ||
+    titleDescScan.includes('doc') ||
+    titleDescScan.includes('document') ||
+    titleDescScan.includes('slide') ||
+    titleDescScan.includes('presentation') ||
+    titleDescScan.includes('form') ||
+    hasSchemaFileProperty;
 
-  const step3FinalProducts = Array.from(step3FinalProductsSet);
+  const hasGmail = step3Detected.some((p: string) => isGmailProduct(p)) ||
+    titleDescScan.includes('gmail') ||
+    titleDescScan.includes('email') ||
+    titleDescScan.includes('mail');
 
-  // File products (sheets, drive, docs) - strictly normalized to avoid duplicate badges
-  const fileProducts = step3FinalProducts.filter((p) => ['sheets', 'drive', 'docs'].includes(p));
-  const hasFileProducts = fileProducts.length > 0;
+  // Universal permissions list: only Google Drive Picker for all drive file types & drive product, and Gmail for gmail
+  const step3DisplayProducts = useMemo(() => {
+    const list: string[] = [];
+    if (hasDriveProducts) list.push('drive_picker');
+    if (hasGmail) list.push('gmail');
+    return list;
+  }, [hasDriveProducts, hasGmail]);
 
-  // Gmail
-  const hasGmail = step3FinalProducts.includes('gmail') || titleDescScan.includes('email') || titleDescScan.includes('mail');
+  // Auto-enable drive picker if tool detects drive file types or product
+  useEffect(() => {
+    if (step === 3 && hasDriveProducts) {
+      setStep3DrivePickerEnabled(true);
+    }
+  }, [step, hasDriveProducts]);
 
-  // Other products (meet, calendar, forms)
-  const otherProducts = step3FinalProducts.filter((p) => !['sheets', 'drive', 'docs', 'gmail'].includes(p));
+  const fileProducts = hasDriveProducts ? ['drive_picker'] : [];
+  const hasFileProducts = hasDriveProducts;
 
   // Dynamic Scope Construction
   const scopeParts = ['https://www.googleapis.com/auth/userinfo.email', 'openid'];
@@ -638,47 +679,15 @@ export function CreateToolModal({ isOpen, onClose, onSuccess }: CreateToolModalP
     requiredOAuthProducts.push('gmail');
   }
 
-  // 2. File products OAuth
-  const fileNeedsOAuth = hasFileProducts && (fileAccessChoice === 'oauth_full' || fileAccessChoice === 'granular_picker');
+  // 2. Google Drive Picker OAuth
+  const fileNeedsOAuth = hasDriveProducts && step3DrivePickerEnabled;
   if (fileNeedsOAuth) {
-    if (fileAccessChoice === 'oauth_full') {
-      if (fileProducts.includes('sheets')) {
-        scopeParts.push('https://www.googleapis.com/auth/spreadsheets');
-        if (!requiredOAuthProducts.includes('sheets')) requiredOAuthProducts.push('sheets');
-      }
-      if (fileProducts.includes('drive')) {
-        scopeParts.push('https://www.googleapis.com/auth/drive');
-        if (!requiredOAuthProducts.includes('drive')) requiredOAuthProducts.push('drive');
-      }
-      if (fileProducts.includes('docs')) {
-        scopeParts.push('https://www.googleapis.com/auth/documents');
-        if (!requiredOAuthProducts.includes('docs')) requiredOAuthProducts.push('docs');
-      }
-    } else if (fileAccessChoice === 'granular_picker') {
-      scopeParts.push('https://www.googleapis.com/auth/drive.file');
-      requiredOAuthProducts.push('drive_picker');
-    }
+    scopeParts.push('https://www.googleapis.com/auth/drive.file');
+    requiredOAuthProducts.push('drive_picker');
   }
 
-  // 3. Other products (e.g. meet, calendar, forms)
-  const otherNeedsOAuth = otherProducts.length > 0;
-  otherProducts.forEach((p) => {
-    if (p === 'meet') {
-      scopeParts.push('https://www.googleapis.com/auth/meetings.space.created');
-      if (!requiredOAuthProducts.includes('meet')) requiredOAuthProducts.push('meet');
-    }
-    if (p === 'calendar') {
-      scopeParts.push('https://www.googleapis.com/auth/calendar.events');
-      if (!requiredOAuthProducts.includes('calendar')) requiredOAuthProducts.push('calendar');
-    }
-    if (p === 'forms') {
-      scopeParts.push('https://www.googleapis.com/auth/forms.body');
-      if (!requiredOAuthProducts.includes('forms')) requiredOAuthProducts.push('forms');
-    }
-  });
-
   const computedScope = Array.from(new Set(scopeParts)).join(' ');
-  const needsOAuth = emailNeedsOAuth || fileNeedsOAuth || otherNeedsOAuth;
+  const needsOAuth = emailNeedsOAuth || fileNeedsOAuth;
 
   // Step 3 Manual Deployment execution
   const handleManualDeploy = async (e?: React.FormEvent) => {
@@ -1345,6 +1354,7 @@ export function CreateToolModal({ isOpen, onClose, onSuccess }: CreateToolModalP
                             <option value="string">String</option>
                             <option value="number">Number</option>
                             <option value="boolean">Boolean</option>
+                            <option value="file">File / Document</option>
                           </select>
                         </div>
 
@@ -1488,7 +1498,7 @@ export function CreateToolModal({ isOpen, onClose, onSuccess }: CreateToolModalP
                   <div className="p-4 rounded-xl bg-slate-950/70 border border-slate-800 space-y-4">
                     <GoogleAuthIntegrationSection
                       userId={currentUserId}
-                      products={step3FinalProducts}
+                      products={step3DisplayProducts}
                       emailChoice={deployEmailChannel}
                       setEmailChoice={setDeployEmailChannel}
                       appEmail={deployAppEmail}
@@ -1500,7 +1510,7 @@ export function CreateToolModal({ isOpen, onClose, onSuccess }: CreateToolModalP
                       pickedGoogleFile={pickedGoogleFile}
                       setPickedGoogleFile={setPickedGoogleFile}
                       showGmailSection={hasGmail}
-                      showDriveSection={hasFileProducts}
+                      showDriveSection={hasDriveProducts}
                       onAuthValidityChange={(valid) => setIsStep3AuthValid(valid)}
                     />
                   </div>

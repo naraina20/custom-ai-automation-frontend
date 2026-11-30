@@ -12,7 +12,6 @@ import {
   X,
   Sparkles,
   ShieldCheck,
-  Zap,
   LogIn,
   UserPlus,
   Scale,
@@ -50,8 +49,12 @@ export function AppShell({ children, onOpenCreateTool }: AppShellProps) {
         {/* Brand Area */}
         <div className="h-16 flex items-center px-4 border-b border-slate-800/80">
           <Link href="/" className="flex items-center gap-2.5 group min-w-0">
-            <div className="w-8 h-8 rounded-xl bg-gradient-to-tr from-indigo-500 via-indigo-600 to-purple-600 flex items-center justify-center shadow-lg shadow-indigo-500/25 group-hover:scale-105 transition-transform duration-200 shrink-0">
-              <Zap className="w-4 h-4 text-white" />
+            <div className="w-8 h-8 rounded-xl overflow-hidden flex items-center justify-center p-0.5 bg-slate-900 border border-slate-800 shadow-md shadow-indigo-500/10 group-hover:scale-105 transition-transform duration-200 shrink-0">
+              <img
+                src="/bodhixtech_logo.png"
+                alt={COMPANY_NAME}
+                className="w-full h-full object-contain"
+              />
             </div>
             <div className="min-w-0">
               <span className="font-bold text-sm tracking-tight bg-gradient-to-r from-white via-slate-100 to-slate-400 bg-clip-text text-transparent truncate block">
@@ -216,8 +219,12 @@ export function AppShell({ children, onOpenCreateTool }: AppShellProps) {
             <div>
               <div className="flex items-center justify-between pb-4 border-b border-slate-800">
                 <div className="flex items-center gap-2.5">
-                  <div className="w-8 h-8 rounded-lg bg-indigo-600 flex items-center justify-center text-white">
-                    <Zap className="w-4 h-4" />
+                  <div className="w-8 h-8 rounded-lg overflow-hidden flex items-center justify-center p-0.5 bg-slate-800 border border-slate-700 shrink-0">
+                    <img
+                      src="/bodhixtech_logo.png"
+                      alt={COMPANY_NAME}
+                      className="w-full h-full object-contain"
+                    />
                   </div>
                   <span className="font-bold text-slate-100">{COMPANY_NAME}</span>
                 </div>
@@ -344,10 +351,6 @@ export function AppShell({ children, onOpenCreateTool }: AppShellProps) {
           <div className="flex items-center gap-3">
             <span className="text-xs font-semibold text-slate-300">
               Autonomous AI Tools &amp; Agent Systems
-            </span>
-            <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 flex items-center gap-1.5">
-              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-              HITL Engine Active
             </span>
           </div>
 

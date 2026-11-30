@@ -1,5 +1,6 @@
 export interface FormSchemaProperty {
-  type: 'string' | 'number' | 'boolean';
+  type: 'string' | 'number' | 'boolean' | 'file';
+  format?: string;
   title: string;
   description: string;
   default?: any;

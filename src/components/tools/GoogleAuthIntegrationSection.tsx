@@ -6,25 +6,48 @@ import { apiClient } from '@/lib/api-client';
 import { GooglePickerDoc } from '@/lib/types';
 import { isProductGranted } from './GoogleOAuthConsentButton';
 import { GoogleDrivePicker } from './GoogleDrivePicker';
-import {
-  GOOGLE_PRODUCTS_MAP,
-  getGoogleProductDefinition,
-  normalizeGoogleProductKey,
-  GoogleProductDefinition,
-} from '@/config/googleProducts';
 import { appToast } from '@/lib/toast';
 import {
-  Mail,
   KeyRound,
   CheckCircle2,
   AlertCircle,
-  Building2,
   Loader2,
   AlertTriangle,
   ExternalLink,
   ShieldCheck,
   Check,
+  HardDrive,
+  FolderOpen,
 } from 'lucide-react';
+
+function isDriveFileTypeOrProduct(raw: string): boolean {
+  const s = (raw || '').toLowerCase().trim();
+  return (
+    s === 'drive_picker' ||
+    s === 'drive.file' ||
+    s.includes('picker') ||
+    s.includes('drive') ||
+    s.includes('sheet') ||
+    s.includes('spreadsheet') ||
+    s.includes('doc') ||
+    s.includes('document') ||
+    s.includes('slide') ||
+    s.includes('presentation') ||
+    s.includes('form') ||
+    s.includes('file')
+  );
+}
+
+function isGmailProduct(raw: string): boolean {
+  const s = (raw || '').toLowerCase().trim();
+  return s.includes('gmail') || s.includes('email') || s.includes('mail');
+}
+
+interface MissingProductItem {
+  id: string;
+  name: string;
+  scope: string;
+}
 
 export type GmailAuthMode = 'company_email' | 'oauth' | 'app_password';
 
@@ -78,7 +101,7 @@ export function GoogleAuthIntegrationSection({
   setDrivePickerEnabled,
   pickedGoogleFile = null,
   setPickedGoogleFile,
-  drivePickerMimeTypes = 'application/vnd.google-apps.spreadsheet',
+  drivePickerMimeTypes = '',
   // Generic products toggle map
   enabledProducts = {},
   setEnabledProducts,
@@ -98,6 +121,10 @@ export function GoogleAuthIntegrationSection({
   const [isConnecting, setIsConnecting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
+  // Track whether the user has manually interacted with the toggle switches in this session
+  const userTouchedEmailToggleRef = React.useRef(false);
+  const userTouchedDriveToggleRef = React.useRef(false);
+
   // Sync user status from backend
   const checkStatus = useCallback(async () => {
     if (!userId || userId === 'guest_user') {
@@ -107,53 +134,53 @@ export function GoogleAuthIntegrationSection({
     try {
       const res = await apiClient.getGoogleOAuthStatus(userId);
       setIsConnected(res.connected);
-      setGrantedScopes(res.granted_scopes || []);
-      setGrantedProducts(res.granted_products || []);
+      const scopes = res.granted_scopes || [];
+      const productsList = res.granted_products || [];
+      setGrantedScopes(scopes);
+      setGrantedProducts(productsList);
       if (res.connected && res.email) {
         setAccountEmail(res.email);
       } else {
         setAccountEmail('');
+      }
+
+      // Automatically turn ON toggle for permissions that are already verified/granted (if user hasn't manually modified it)
+      const isGmailGranted = isProductGranted('gmail', productsList, scopes);
+      const isDriveGranted = isProductGranted('drive_picker', productsList, scopes);
+
+      if (isGmailGranted && !userTouchedEmailToggleRef.current && setEmailChoice) {
+        setEmailChoice('oauth');
+      }
+      if (isDriveGranted && !userTouchedDriveToggleRef.current && setDrivePickerEnabled) {
+        setDrivePickerEnabled(true);
       }
     } catch (err: any) {
       console.warn('Could not verify Google OAuth status:', err);
     } finally {
       setIsChecking(false);
     }
-  }, [userId]);
+  }, [userId, setEmailChoice, setDrivePickerEnabled]);
 
   useEffect(() => {
     checkStatus();
   }, [checkStatus]);
 
-  // Determine active product keys
-  const resolvedProductKeys = useMemo(() => {
+  // Determine active product permissions:
+  // Strictly map all Google Drive products & file types (sheets, docs, drive, slides, forms, etc.) to 'drive_picker'
+  // Strictly map Gmail to 'gmail'
+  const hasDrivePicker = useMemo(() => {
     if (products && Array.isArray(products) && products.length > 0) {
-      return Array.from(new Set(products.map(normalizeGoogleProductKey).filter(Boolean)));
+      return products.some((p) => isDriveFileTypeOrProduct(p));
     }
-    const list: string[] = [];
-    if (showGmailSection) list.push('gmail');
-    if (showDriveSection) list.push('drive_picker');
-    return list;
-  }, [products, showGmailSection, showDriveSection]);
+    return Boolean(showDriveSection);
+  }, [products, showDriveSection]);
 
-  const hasGmail = resolvedProductKeys.includes('gmail');
-  const otherProductKeys = resolvedProductKeys.filter((k) => k !== 'gmail');
-
-  // Helper to render icon for a product (uses custom URL if provided, else official SVG)
-  const renderProductIcon = (def: GoogleProductDefinition, iconClass = 'w-5 h-5') => {
-    const customUrl = customIconUrls[def.id] || def.iconUrl;
-    if (customUrl) {
-      return (
-        <img
-          src={customUrl}
-          alt={def.name}
-          className={`${iconClass} object-contain rounded shrink-0`}
-        />
-      );
+  const hasGmail = useMemo(() => {
+    if (products && Array.isArray(products) && products.length > 0) {
+      return products.some((p) => isGmailProduct(p));
     }
-    const IconComponent = def.icon;
-    return <IconComponent className={iconClass} />;
-  };
+    return Boolean(showGmailSection);
+  }, [products, showGmailSection]);
 
   // Check product verification status
   const isProductVerified = useCallback(
@@ -163,29 +190,41 @@ export function GoogleAuthIntegrationSection({
     [grantedProducts, grantedScopes]
   );
 
-  // Determine which products currently seek OAuth permissions
-  const missingOAuthProducts = useMemo(() => {
-    const missing: GoogleProductDefinition[] = [];
+  const isDriveVerified = isProductVerified('drive_picker');
+  const isGmailVerified = isProductVerified('gmail');
 
-    // 1. Gmail: ONLY requires OAuth if user explicitly selected direct OAuth
-    if (hasGmail && emailChoice === 'oauth') {
-      if (!isProductVerified('gmail')) {
-        missing.push(getGoogleProductDefinition('gmail'));
+  // Determine which permissions currently seek OAuth:
+  // - If toggled OFF, it is removed from the button and consent screen.
+  // - If already granted, it is not needed and not requested.
+  const missingOAuthProducts = useMemo(() => {
+    const missing: MissingProductItem[] = [];
+
+    // 1. Google Drive Picker permission
+    if (hasDrivePicker && drivePickerEnabled) {
+      if (!isProductVerified('drive_picker')) {
+        missing.push({
+          id: 'drive_picker',
+          name: 'Google Drive File Picker',
+          scope: 'https://www.googleapis.com/auth/drive.file',
+        });
       }
     }
 
-    // 2. Loop through all other products seeking permissions
-    otherProductKeys.forEach((key) => {
-      const isEnabled = key === 'drive_picker' ? drivePickerEnabled : (enabledProducts[key] ?? true);
-      if (isEnabled && !isProductVerified(key)) {
-        missing.push(getGoogleProductDefinition(key));
+    // 2. Gmail permission (requested only if OAuth mode is active)
+    if (hasGmail && emailChoice === 'oauth') {
+      if (!isProductVerified('gmail')) {
+        missing.push({
+          id: 'gmail',
+          name: 'Gmail',
+          scope: 'https://www.googleapis.com/auth/gmail.send',
+        });
       }
-    });
+    }
 
     return missing;
-  }, [hasGmail, emailChoice, isProductVerified, otherProductKeys, drivePickerEnabled, enabledProducts]);
+  }, [hasDrivePicker, drivePickerEnabled, hasGmail, emailChoice, isProductVerified]);
 
-  // Dynamic scope construction: ONLY request scopes for products not already granted
+  // Dynamic scope construction: ONLY request scopes for products not already granted and currently toggled ON
   const dynamicScope = useMemo(() => {
     const scopes = ['https://www.googleapis.com/auth/userinfo.email', 'openid'];
     missingOAuthProducts.forEach((p) => {
@@ -199,21 +238,14 @@ export function GoogleAuthIntegrationSection({
   // Compute overall auth validity
   const isAuthValid = useMemo(() => {
     // 1. Gmail validation:
-    // If company_email (Default): always valid without OAuth!
-    // If oauth: must have gmail verified.
-    // If app_password: must have email & password non-empty.
     if (hasGmail) {
       if (emailChoice === 'oauth' && !isProductVerified('gmail')) return false;
       if (emailChoice === 'app_password' && (!appEmail.trim() || !appPassword.trim())) return false;
     }
 
-    // 2. Other products validation:
-    for (const key of otherProductKeys) {
-      const isEnabled = key === 'drive_picker' ? drivePickerEnabled : (enabledProducts[key] ?? true);
-      if (isEnabled) {
-        if (!isProductVerified(key)) return false;
-        if (key === 'drive_picker' && !pickedGoogleFile) return false;
-      }
+    // 2. Drive Picker validation:
+    if (hasDrivePicker && drivePickerEnabled) {
+      if (!isProductVerified('drive_picker')) return false;
     }
 
     return true;
@@ -223,10 +255,8 @@ export function GoogleAuthIntegrationSection({
     isProductVerified,
     appEmail,
     appPassword,
-    otherProductKeys,
+    hasDrivePicker,
     drivePickerEnabled,
-    enabledProducts,
-    pickedGoogleFile,
   ]);
 
   useEffect(() => {
@@ -296,6 +326,15 @@ export function GoogleAuthIntegrationSection({
     }
   };
 
+  const hasAnyActiveVerified =
+    (hasDrivePicker && drivePickerEnabled && isDriveVerified) ||
+    (hasGmail && emailChoice === 'oauth' && isGmailVerified);
+
+  // If tool has neither Drive file types nor Gmail, don't show Google permissions section
+  if (!hasDrivePicker && !hasGmail) {
+    return null;
+  }
+
   return (
     <div className={`space-y-5 ${className}`}>
       {/* Configuration Missing Alert */}
@@ -312,296 +351,323 @@ export function GoogleAuthIntegrationSection({
         </div>
       )}
 
-      {/* 1. SECTION: GMAIL OUTBOUND DELIVERY */}
-      {hasGmail && (
-        <div className="space-y-3">
+      {/* 1. GOOGLE DRIVE PICKER PERMISSION CARD (For all Drive file types and Drive product) */}
+      {hasDrivePicker && (
+        <div className="space-y-3 pt-1">
           <div className="flex items-center justify-between">
             <h4 className="text-xs font-bold text-slate-200 uppercase tracking-wider flex items-center gap-2">
-              {renderProductIcon(getGoogleProductDefinition('gmail'), 'w-4 h-4')}
-              <span>Email Delivery & Authentication</span>
+              <HardDrive className="w-4 h-4 text-emerald-400" />
+              <span>Google Drive Picker Permission</span>
             </h4>
-            {emailChoice === 'company_email' ? (
-              <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-indigo-500/15 text-indigo-300 border border-indigo-500/30 flex items-center gap-1">
-                <Check className="w-3 h-3 text-indigo-400" />
-                <span>Default Ready</span>
+            {drivePickerEnabled && isDriveVerified && (
+              <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 flex items-center gap-1 font-semibold shadow-sm">
+                <CheckCircle2 className="w-3 h-3 text-emerald-400" />
+                <span>Verified Active</span>
               </span>
-            ) : emailChoice === 'oauth' && isProductVerified('gmail') ? (
-              <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 flex items-center gap-1">
-                <CheckCircle2 className="w-3 h-3" />
-                <span>Verified</span>
-              </span>
-            ) : null}
+            )}
           </div>
           <p className="text-[11px] text-slate-400">
-            Choose how this automation sends outgoing emails (welcome notes, alerts, reports):
+            Safe granular per-file authorization for Google Drive files and spreadsheets you explicitly choose.
           </p>
 
-          <div className="grid grid-cols-1 gap-2.5">
-            {/* Option 1: Company Email (Default Behaviour) */}
-            <label
-              className={`flex items-start gap-3 p-3.5 rounded-xl border cursor-pointer transition-all ${
-                emailChoice === 'company_email'
-                  ? 'bg-indigo-950/40 border-indigo-500 ring-1 ring-indigo-500'
-                  : 'bg-slate-950/50 border-slate-800 hover:border-slate-700'
-              }`}
-            >
-              <input
-                type="radio"
-                name="gmailAuthChoice"
-                value="company_email"
-                checked={emailChoice === 'company_email'}
-                onChange={() => setEmailChoice && setEmailChoice('company_email')}
-                className="mt-0.5 text-indigo-600 focus:ring-0 bg-slate-900 border-slate-700"
-              />
-              <div className="w-full">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-semibold text-white flex items-center gap-1.5">
-                    <Building2 className="w-3.5 h-3.5 text-indigo-400" />
-                    <span>Company Email (Default)</span>
-                  </span>
-                  <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-indigo-500/10 text-indigo-300 border border-indigo-500/20">
-                    Recommended
-                  </span>
+          <div
+            className={`p-3.5 rounded-xl border transition-all ${
+              isDriveVerified && drivePickerEnabled
+                ? 'bg-emerald-950/20 border-emerald-500 ring-1 ring-emerald-500/50 shadow-md shadow-emerald-950/30'
+                : drivePickerEnabled
+                ? 'bg-indigo-950/40 border-indigo-500 ring-1 ring-indigo-500/50'
+                : 'bg-slate-950/50 border-slate-800 hover:border-slate-700'
+            }`}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-start gap-3 min-w-0 pr-2">
+                <div className="p-2 rounded-lg bg-slate-900 border border-slate-800 shrink-0 mt-0.5">
+                  <HardDrive className="w-5 h-5 text-emerald-400" />
                 </div>
-                <span className="text-[11px] text-slate-400 block mt-0.5 leading-relaxed">
-                  Sends emails automatically through company infrastructure using your deployer identity (<code className="text-indigo-300 font-mono">deployer_data</code>). No personal OAuth consent screen or password required.
-                </span>
-              </div>
-            </label>
-
-            {/* Option 2: Direct Google OAuth */}
-            <label
-              className={`flex items-start gap-3 p-3.5 rounded-xl border cursor-pointer transition-all ${
-                emailChoice === 'oauth'
-                  ? 'bg-indigo-950/40 border-indigo-500 ring-1 ring-indigo-500'
-                  : 'bg-slate-950/50 border-slate-800 hover:border-slate-700'
-              }`}
-            >
-              <input
-                type="radio"
-                name="gmailAuthChoice"
-                value="oauth"
-                checked={emailChoice === 'oauth'}
-                onChange={() => setEmailChoice && setEmailChoice('oauth')}
-                className="mt-0.5 text-indigo-600 focus:ring-0 bg-slate-900 border-slate-700"
-              />
-              <div className="w-full">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-semibold text-white flex items-center gap-1.5">
-                    {renderProductIcon(getGoogleProductDefinition('gmail'), 'w-3.5 h-3.5')}
-                    <span>Direct Google OAuth (Personal Gmail)</span>
-                  </span>
-                  {isProductVerified('gmail') && (
-                    <span className="text-[10px] font-mono text-emerald-400 flex items-center gap-1">
-                      <CheckCircle2 className="w-3 h-3" />
-                      <span>{accountEmail || 'Connected'}</span>
+                <div>
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="text-xs font-semibold text-white block">
+                      Google Drive Picker (<code className="text-indigo-300 font-mono text-[10px]">drive.file</code>)
                     </span>
-                  )}
+                    {isDriveVerified ? (
+                      drivePickerEnabled ? (
+                        <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 flex items-center gap-1 font-semibold">
+                          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
+                          <span>Granted</span>
+                        </span>
+                      ) : (
+                        <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-slate-800 text-slate-400 border border-slate-700 flex items-center gap-1">
+                          <Check className="w-3 h-3 text-slate-400" />
+                          <span>Granted (Disabled)</span>
+                        </span>
+                      )
+                    ) : null}
+                  </div>
+                  <p className="text-[11px] text-slate-400 mt-0.5 leading-relaxed">
+                    Grants access only to specific files you select via Google Picker. No broad Drive access requested.
+                  </p>
                 </div>
-                <span className="text-[11px] text-slate-400 block mt-0.5 leading-relaxed">
-                  Sends emails directly from your personal Gmail address using official Google OAuth consent (<code className="text-indigo-300 font-mono">gmail.send</code>).
+              </div>
+
+              {/* Toggle Switch: Priority to user command */}
+              <button
+                type="button"
+                role="switch"
+                aria-checked={drivePickerEnabled}
+                onClick={() => {
+                  userTouchedDriveToggleRef.current = true;
+                  if (setDrivePickerEnabled) {
+                    setDrivePickerEnabled(!drivePickerEnabled);
+                  }
+                }}
+                className={`relative inline-flex h-5 w-10 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
+                  drivePickerEnabled
+                    ? isDriveVerified
+                      ? 'bg-emerald-500 shadow-sm shadow-emerald-500/50'
+                      : 'bg-indigo-600'
+                    : 'bg-slate-800 border-slate-700'
+                }`}
+              >
+                <span
+                  className={`pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out ${
+                    drivePickerEnabled ? 'translate-x-5' : 'translate-x-0'
+                  }`}
+                />
+              </button>
+            </div>
+
+            {/* If Drive Picker is enabled */}
+            {drivePickerEnabled && (
+              <div className="mt-3 pt-3 border-t border-slate-800">
+                {isDriveVerified ? (
+                  <GoogleDrivePicker
+                    userId={userId}
+                    viewMimeTypes={drivePickerMimeTypes || ''}
+                    supportDrives={true}
+                    showUploadView={false}
+                    buttonLabel="Select File from Google Drive"
+                    selectedFile={pickedGoogleFile || null}
+                    onFilePicked={(doc) => {
+                      if (doc.mimeType === 'application/vnd.google-apps.folder' || (doc as any).type === 'folder') {
+                        appToast.error('Invalid Selection', {
+                          description: 'Folders cannot be selected. Please choose a file from Google Drive.',
+                        });
+                        return;
+                      }
+                      if (setPickedGoogleFile) setPickedGoogleFile(doc);
+                      appToast.success('Google Drive File Selected', {
+                        description: `Connected "${doc.name}" to this deployment.`,
+                      });
+                    }}
+                    onClearSelection={() => {
+                      if (setPickedGoogleFile) setPickedGoogleFile(null);
+                    }}
+                  />
+                ) : (
+                  <div className="p-2.5 rounded-lg bg-amber-500/10 border border-amber-500/20 text-xs text-amber-300 flex items-center gap-2">
+                    <AlertCircle className="w-4 h-4 text-amber-400 shrink-0" />
+                    <span>Verify Google authorization below to open the Drive Picker file selector.</span>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* If Drive Picker is toggled OFF by user */}
+            {!drivePickerEnabled && (
+              <div className="mt-2.5 pt-2.5 border-t border-slate-800/80 text-[11px] text-slate-400 flex items-center justify-between">
+                <span>
+                  {isDriveVerified
+                    ? 'Google Drive Picker toggled off by user. Google Drive integration disabled for this deployment (Google OAuth permission will be bypassed).'
+                    : 'Google Drive Picker disabled for this deployment.'}
                 </span>
               </div>
-            </label>
-
-            {/* Option 3: App Password */}
-            <div
-              className={`p-3.5 rounded-xl border transition-all ${
-                emailChoice === 'app_password'
-                  ? 'bg-indigo-950/40 border-indigo-500 ring-1 ring-indigo-500'
-                  : 'bg-slate-950/50 border-slate-800 hover:border-slate-700'
-              }`}
-            >
-              <label className="flex items-start gap-3 cursor-pointer">
-                <input
-                  type="radio"
-                  name="gmailAuthChoice"
-                  value="app_password"
-                  checked={emailChoice === 'app_password'}
-                  onChange={() => setEmailChoice && setEmailChoice('app_password')}
-                  className="mt-0.5 text-indigo-600 focus:ring-0 bg-slate-900 border-slate-700"
-                />
-                <div className="w-full">
-                  <span className="text-xs font-semibold text-white block">
-                    Google App Password (Direct SMTP)
-                  </span>
-                  <span className="text-[11px] text-slate-400 block mt-0.5 leading-relaxed">
-                    Enter your Google email and a 16-character App Password generated in Google Account Security.
-                  </span>
-                </div>
-              </label>
-
-              {emailChoice === 'app_password' && (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 mt-3 pt-3 border-t border-slate-800">
-                  <div>
-                    <label className="block text-[11px] font-semibold text-slate-300 mb-1">
-                      Google Email *
-                    </label>
-                    <input
-                      type="email"
-                      value={appEmail}
-                      onChange={(e) => setAppEmail && setAppEmail(e.target.value)}
-                      placeholder="user@gmail.com"
-                      required
-                      className={`w-full px-2.5 py-1.5 rounded-lg bg-slate-900 border text-xs text-white focus:outline-none transition-colors ${
-                        !appEmail.trim()
-                          ? 'border-rose-500/70 focus:border-rose-500 ring-1 ring-rose-500/20'
-                          : 'border-slate-700 focus:border-indigo-500'
-                      }`}
-                    />
-                    {!appEmail.trim() && (
-                      <span className="text-[10px] text-rose-400 mt-1 block">Email required</span>
-                    )}
-                  </div>
-                  <div>
-                    <label className="block text-[11px] font-semibold text-slate-300 mb-1">
-                      16-Character App Password *
-                    </label>
-                    <input
-                      type="password"
-                      value={appPassword}
-                      onChange={(e) => setAppPassword && setAppPassword(e.target.value)}
-                      placeholder="xxxx xxxx xxxx xxxx"
-                      required
-                      className={`w-full px-2.5 py-1.5 rounded-lg bg-slate-900 border text-xs text-white focus:outline-none transition-colors ${
-                        !appPassword.trim()
-                          ? 'border-rose-500/70 focus:border-rose-500 ring-1 ring-rose-500/20'
-                          : 'border-slate-700 focus:border-indigo-500'
-                      }`}
-                    />
-                    {!appPassword.trim() && (
-                      <span className="text-[10px] text-rose-400 mt-1 block">Password required</span>
-                    )}
-                  </div>
-                </div>
-              )}
-            </div>
+            )}
           </div>
         </div>
       )}
 
-      {/* 2. SECTION: UNIVERSAL GOOGLE PRODUCTS LOOP */}
-      {otherProductKeys.map((key) => {
-        const def = getGoogleProductDefinition(key);
-        const isVerified = isProductVerified(key);
-        const isDrivePicker = def.isGranularPicker || key === 'drive_picker';
-        const isEnabled = isDrivePicker ? drivePickerEnabled : (enabledProducts[key] ?? true);
+      {/* 2. GMAIL PERMISSION CARD (In same UI with toggle button) */}
+      {hasGmail && (
+        <div className="space-y-3 pt-1">
+          <div className="flex items-center justify-between">
+            <h4 className="text-xs font-bold text-slate-200 uppercase tracking-wider flex items-center gap-2">
+              <img
+                src="/google/Gmail_Logo_512px.webp"
+                alt="Gmail"
+                className="w-4 h-4 object-contain shrink-0"
+              />
+              <span>Gmail Permission</span>
+            </h4>
+            {emailChoice === 'oauth' && isGmailVerified && (
+              <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 flex items-center gap-1 font-semibold shadow-sm">
+                <CheckCircle2 className="w-3 h-3 text-emerald-400" />
+                <span>Verified Active</span>
+              </span>
+            )}
+          </div>
+          <p className="text-[11px] text-slate-400">
+            Direct read and send operations on Gmail for automated email notifications and alerts.
+          </p>
 
-        const handleToggle = () => {
-          if (isDrivePicker) {
-            if (setDrivePickerEnabled) setDrivePickerEnabled(!drivePickerEnabled);
-          } else if (setEnabledProducts) {
-            setEnabledProducts((prev) => ({ ...prev, [key]: !isEnabled }));
-          }
-        };
-
-        return (
-          <div key={key} className="space-y-3 pt-1">
-            <div className="flex items-center justify-between">
-              <h4 className="text-xs font-bold text-slate-200 uppercase tracking-wider flex items-center gap-2">
-                {renderProductIcon(def, 'w-4 h-4')}
-                <span>{def.name} Permission</span>
-              </h4>
-              {isEnabled && isVerified && (
-                <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 flex items-center gap-1">
-                  <CheckCircle2 className="w-3 h-3" />
-                  <span>Verified</span>
-                </span>
-              )}
-            </div>
-            <p className="text-[11px] text-slate-400">
-              {def.description}
-            </p>
-
-            <div
-              className={`p-3.5 rounded-xl border transition-all ${
-                isEnabled
-                  ? 'bg-indigo-950/40 border-indigo-500 ring-1 ring-indigo-500'
-                  : 'bg-slate-950/50 border-slate-800 hover:border-slate-700'
-              }`}
-            >
-              <div className="flex items-start justify-between gap-3">
-                <div className="flex items-start gap-3 min-w-0 pr-2">
-                  <div className="p-2 rounded-lg bg-slate-900 border border-slate-800 shrink-0 mt-0.5">
-                    {renderProductIcon(def, 'w-5 h-5')}
-                  </div>
-                  <div>
-                    <div className="flex items-center gap-2">
-                      <span className="text-xs font-semibold text-white block">
-                        {def.name} (<code className="text-indigo-300 font-mono text-[10px]">{def.scope.replace('https://www.googleapis.com/auth/', '')}</code>)
-                      </span>
-                      {isVerified && (
-                        <span className="text-[10px] font-mono text-emerald-400 flex items-center gap-1">
-                          <CheckCircle2 className="w-3 h-3" />
+          <div
+            className={`p-3.5 rounded-xl border transition-all ${
+              isGmailVerified && emailChoice === 'oauth'
+                ? 'bg-emerald-950/20 border-emerald-500 ring-1 ring-emerald-500/50 shadow-md shadow-emerald-950/30'
+                : emailChoice === 'oauth'
+                ? 'bg-indigo-950/40 border-indigo-500 ring-1 ring-indigo-500/50'
+                : 'bg-slate-950/50 border-slate-800 hover:border-slate-700'
+            }`}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-start gap-3 min-w-0 pr-2">
+                <div className="p-2 rounded-lg bg-slate-900 border border-slate-800 shrink-0 mt-0.5">
+                  <img
+                    src="/google/Gmail_Logo_512px.webp"
+                    alt="Gmail"
+                    className="w-5 h-5 object-contain shrink-0"
+                  />
+                </div>
+                <div>
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="text-xs font-semibold text-white block">
+                      Gmail (<code className="text-indigo-300 font-mono text-[10px]">gmail.send</code>)
+                    </span>
+                    {isGmailVerified ? (
+                      emailChoice === 'oauth' ? (
+                        <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 flex items-center gap-1 font-semibold">
+                          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
                           <span>Granted</span>
                         </span>
-                      )}
-                    </div>
-                    <p className="text-[11px] text-slate-400 mt-0.5 leading-relaxed">
-                      {def.description}
-                    </p>
+                      ) : (
+                        <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-slate-800 text-slate-400 border border-slate-700 flex items-center gap-1">
+                          <Check className="w-3 h-3 text-slate-400" />
+                          <span>Granted (Disabled)</span>
+                        </span>
+                      )
+                    ) : null}
                   </div>
+                  <p className="text-[11px] text-slate-400 mt-0.5 leading-relaxed">
+                    Authorize sending emails directly from your verified Gmail account.
+                  </p>
                 </div>
-
-                {/* Toggle Switch */}
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={isEnabled}
-                  onClick={handleToggle}
-                  className={`relative inline-flex h-5 w-10 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
-                    isEnabled ? 'bg-indigo-600' : 'bg-slate-800 border-slate-700'
-                  }`}
-                >
-                  <span
-                    className={`pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out ${
-                      isEnabled ? 'translate-x-5' : 'translate-x-0'
-                    }`}
-                  />
-                </button>
               </div>
 
-              {/* If Drive Picker: show picker component when active & granted */}
-              {isDrivePicker && isEnabled && (
-                <div className="mt-3 pt-3 border-t border-slate-800">
-                  {isVerified ? (
-                    <GoogleDrivePicker
-                      userId={userId}
-                      viewMimeTypes={drivePickerMimeTypes}
-                      supportDrives={true}
-                      showUploadView={false}
-                      buttonLabel="Select Spreadsheet from Google Drive"
-                      selectedFile={pickedGoogleFile || null}
-                      onFilePicked={(doc) => {
-                        if (doc.mimeType === 'application/vnd.google-apps.folder' || (doc as any).type === 'folder') {
-                          appToast.error('Invalid Selection', {
-                            description: 'Folders cannot be selected. Please choose a Google Sheet.',
-                          });
-                          return;
-                        }
-                        if (setPickedGoogleFile) setPickedGoogleFile(doc);
-                        appToast.success('Spreadsheet Selected', {
-                          description: `Connected "${doc.name}" to this deployment.`,
-                        });
-                      }}
-                      onClearSelection={() => {
-                        if (setPickedGoogleFile) setPickedGoogleFile(null);
-                      }}
-                    />
-                  ) : (
-                    <div className="p-2.5 rounded-lg bg-amber-500/10 border border-amber-500/20 text-xs text-amber-300 flex items-center gap-2">
-                      <AlertCircle className="w-4 h-4 text-amber-400 shrink-0" />
-                      <span>Verify Google authorization below to open the Drive Picker file selector.</span>
-                    </div>
+              {/* Toggle Switch: Priority to user command */}
+              <button
+                type="button"
+                role="switch"
+                aria-checked={emailChoice === 'oauth'}
+                onClick={() => {
+                  userTouchedEmailToggleRef.current = true;
+                  if (setEmailChoice) {
+                    setEmailChoice(emailChoice === 'oauth' ? 'company_email' : 'oauth');
+                  }
+                }}
+                className={`relative inline-flex h-5 w-10 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
+                  emailChoice === 'oauth'
+                    ? isGmailVerified
+                      ? 'bg-emerald-500 shadow-sm shadow-emerald-500/50'
+                      : 'bg-indigo-600'
+                    : 'bg-slate-800 border-slate-700'
+                }`}
+              >
+                <span
+                  className={`pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out ${
+                    emailChoice === 'oauth' ? 'translate-x-5' : 'translate-x-0'
+                  }`}
+                />
+              </button>
+            </div>
+
+            {/* When toggled ON (oauth) */}
+            {emailChoice === 'oauth' && (
+              <div className="mt-3 pt-3 border-t border-slate-800">
+                {isGmailVerified ? (
+                  <div className="flex items-center gap-2 text-xs text-emerald-400">
+                    <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-400" />
+                    <span>Personal Gmail sending authorized for {accountEmail || 'your account'}.</span>
+                  </div>
+                ) : (
+                  <div className="p-2.5 rounded-lg bg-amber-500/10 border border-amber-500/20 text-xs text-amber-300 flex items-center gap-2">
+                    <AlertCircle className="w-4 h-4 text-amber-400 shrink-0" />
+                    <span>Verify Google authorization below to grant personal Gmail sending permissions.</span>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* When toggled OFF: note explaining company email fallback + option for app password */}
+            {emailChoice !== 'oauth' && (
+              <div className="mt-2.5 pt-2.5 border-t border-slate-800/80 text-[11px] text-slate-400 flex items-center justify-between">
+                <span>
+                  {emailChoice === 'app_password'
+                    ? 'Using custom Google App Password (SMTP).'
+                    : isGmailVerified
+                    ? 'Gmail OAuth toggled off by user. Outbound emails will strictly use Company Email (Google OAuth permission will be bypassed).'
+                    : 'Gmail OAuth toggled off. Outbound emails will use Company Email (no Google consent screen required).'}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    userTouchedEmailToggleRef.current = true;
+                    setEmailChoice && setEmailChoice(emailChoice === 'app_password' ? 'company_email' : 'app_password');
+                  }}
+                  className="text-indigo-400 hover:text-indigo-300 underline font-medium ml-2 shrink-0"
+                >
+                  {emailChoice === 'app_password' ? 'Use Company Email' : 'Use App Password instead'}
+                </button>
+              </div>
+            )}
+
+            {emailChoice === 'app_password' && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 mt-3 pt-3 border-t border-slate-800">
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-300 mb-1">
+                    Google Email *
+                  </label>
+                  <input
+                    type="email"
+                    value={appEmail}
+                    onChange={(e) => setAppEmail && setAppEmail(e.target.value)}
+                    placeholder="user@gmail.com"
+                    required
+                    className={`w-full px-2.5 py-1.5 rounded-lg bg-slate-900 border text-xs text-white focus:outline-none transition-colors ${
+                      !appEmail.trim()
+                        ? 'border-rose-500/70 focus:border-rose-500 ring-1 ring-rose-500/20'
+                        : 'border-slate-700 focus:border-indigo-500'
+                    }`}
+                  />
+                  {!appEmail.trim() && (
+                    <span className="text-[10px] text-rose-400 mt-1 block">Email required</span>
                   )}
                 </div>
-              )}
-            </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-300 mb-1">
+                    16-Character App Password *
+                  </label>
+                  <input
+                    type="password"
+                    value={appPassword}
+                    onChange={(e) => setAppPassword && setAppPassword(e.target.value)}
+                    placeholder="xxxx xxxx xxxx xxxx"
+                    required
+                    className={`w-full px-2.5 py-1.5 rounded-lg bg-slate-900 border text-xs text-white focus:outline-none transition-colors ${
+                      !appPassword.trim()
+                        ? 'border-rose-500/70 focus:border-rose-500 ring-1 ring-rose-500/20'
+                        : 'border-slate-700 focus:border-indigo-500'
+                    }`}
+                  />
+                  {!appPassword.trim() && (
+                    <span className="text-[10px] text-rose-400 mt-1 block">Password required</span>
+                  )}
+                </div>
+              </div>
+            )}
           </div>
-        );
-      })}
+        </div>
+      )}
 
-      {/* 3. SECTION: 1-CLICK VERIFICATION BUTTON FOR ALL MISSING PRODUCTS */}
+      {/* 3. 1-CLICK VERIFICATION BUTTON (Shown ONLY when permissions are toggled ON and not yet granted) */}
       {needsVerification ? (
         <div className="p-4 rounded-xl bg-gradient-to-r from-indigo-950/60 via-slate-900 to-indigo-950/60 border border-indigo-500/40 space-y-3">
           <div className="flex items-center justify-between gap-2">
@@ -617,8 +683,16 @@ export function GoogleAuthIntegrationSection({
                   key={p.id}
                   className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/40 flex items-center gap-1"
                 >
-                  {renderProductIcon(p, 'w-3 h-3')}
-                  <span>+{p.shortName}</span>
+                  {p.id === 'gmail' ? (
+                    <img
+                      src="/google/Gmail_Logo_512px.webp"
+                      alt="Gmail"
+                      className="w-3 h-3 object-contain shrink-0"
+                    />
+                  ) : (
+                    <HardDrive className="w-3 h-3 text-amber-400 shrink-0" />
+                  )}
+                  <span>+{p.name}</span>
                 </span>
               ))}
             </div>
@@ -661,7 +735,8 @@ export function GoogleAuthIntegrationSection({
             )}
           </button>
         </div>
-      ) : isConnected && (
+      ) : hasAnyActiveVerified ? (
+        /* If we have already permission for all active selections, show this info only */
         <div className="p-3.5 rounded-xl bg-emerald-500/10 border border-emerald-500/25 flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
             <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
@@ -675,23 +750,25 @@ export function GoogleAuthIntegrationSection({
             </div>
           </div>
           <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
-            {resolvedProductKeys
-              .filter((k) => isProductVerified(k))
-              .map((k) => {
-                const def = getGoogleProductDefinition(k);
-                return (
-                  <span
-                    key={k}
-                    className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 flex items-center gap-1"
-                  >
-                    {renderProductIcon(def, 'w-3 h-3')}
-                    <span>{def.shortName} ✓</span>
-                  </span>
-                );
-              })}
+            {hasDrivePicker && drivePickerEnabled && isDriveVerified && (
+              <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 flex items-center gap-1">
+                <HardDrive className="w-3 h-3 text-emerald-400 shrink-0" />
+                <span>Drive Picker ✓</span>
+              </span>
+            )}
+            {hasGmail && emailChoice === 'oauth' && isGmailVerified && (
+              <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 flex items-center gap-1">
+                <img
+                  src="/google/Gmail_Logo_512px.webp"
+                  alt="Gmail"
+                  className="w-3 h-3 object-contain shrink-0"
+                />
+                <span>Gmail ✓</span>
+              </span>
+            )}
           </div>
         </div>
-      )}
+      ) : null}
     </div>
   );
 }

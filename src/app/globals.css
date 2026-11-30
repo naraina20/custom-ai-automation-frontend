@@ -78,3 +78,198 @@ body {
   box-shadow: 0 10px 30px -10px var(--primary-glow);
   transform: translateY(-2px);
 }
+
+/* ==========================================================================
+   Clerk Auth Dark Theme Overrides
+   ========================================================================== */
+.cl-rootBox {
+  width: 100%;
+  display: flex;
+  justify-content: center;
+}
+
+.cl-card {
+  background-color: rgba(14, 19, 31, 0.95) !important;
+  border: 1px solid rgba(255, 255, 255, 0.1) !important;
+  box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.6), 0 0 40px -10px rgba(99, 102, 241, 0.15) !important;
+  backdrop-filter: blur(20px) !important;
+  -webkit-backdrop-filter: blur(20px) !important;
+  border-radius: 1.25rem !important;
+  color: #f8fafc !important;
+}
+
+.cl-headerTitle {
+  color: #f8fafc !important;
+  font-weight: 700 !important;
+  font-size: 1.25rem !important;
+  letter-spacing: -0.025em !important;
+}
+
+.cl-headerSubtitle {
+  color: #94a3b8 !important;
+  font-size: 0.875rem !important;
+}
+
+.cl-socialButtonsBlockButton {
+  background-color: #141c2e !important;
+  border: 1px solid rgba(255, 255, 255, 0.12) !important;
+  color: #f8fafc !important;
+  border-radius: 0.75rem !important;
+  transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1) !important;
+}
+
+.cl-socialButtonsBlockButton:hover {
+  background-color: #1a233a !important;
+  border-color: rgba(99, 102, 241, 0.4) !important;
+  box-shadow: 0 4px 12px rgba(99, 102, 241, 0.12) !important;
+}
+
+.cl-socialButtonsBlockButtonText {
+  color: #f8fafc !important;
+  font-weight: 500 !important;
+  font-size: 0.875rem !important;
+}
+
+.cl-dividerLine {
+  background-color: rgba(255, 255, 255, 0.1) !important;
+}
+
+.cl-dividerText {
+  color: #94a3b8 !important;
+  font-size: 0.75rem !important;
+  text-transform: uppercase !important;
+  letter-spacing: 0.05em !important;
+  font-weight: 600 !important;
+}
+
+.cl-formFieldLabel {
+  color: #cbd5e1 !important;
+  font-size: 0.8125rem !important;
+  font-weight: 500 !important;
+}
+
+.cl-formFieldInput {
+  background-color: #141c2e !important;
+  border: 1px solid rgba(255, 255, 255, 0.12) !important;
+  color: #f8fafc !important;
+  border-radius: 0.75rem !important;
+  transition: all 0.2s ease !important;
+  font-size: 0.875rem !important;
+}
+
+.cl-formFieldInput::placeholder {
+  color: #64748b !important;
+}
+
+.cl-formFieldInput:focus {
+  border-color: #6366f1 !important;
+  box-shadow: 0 0 0 2px rgba(99, 102, 241, 0.25) !important;
+  background-color: #172033 !important;
+}
+
+.cl-formButtonPrimary {
+  background: linear-gradient(135deg, #6366f1 0%, #8b5cf6 100%) !important;
+  color: #ffffff !important;
+  font-weight: 600 !important;
+  border-radius: 0.75rem !important;
+  box-shadow: 0 10px 25px -5px rgba(99, 102, 241, 0.35) !important;
+  transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1) !important;
+  border: none !important;
+}
+
+.cl-formButtonPrimary:hover {
+  background: linear-gradient(135deg, #4f46e5 0%, #7c3aed 100%) !important;
+  box-shadow: 0 12px 30px -5px rgba(99, 102, 241, 0.5) !important;
+  transform: translateY(-1px) !important;
+}
+
+.cl-footerActionText {
+  color: #94a3b8 !important;
+  font-size: 0.875rem !important;
+}
+
+.cl-footerActionLink {
+  color: #818cf8 !important;
+  font-weight: 600 !important;
+  font-size: 0.875rem !important;
+  transition: color 0.15s ease !important;
+}
+
+.cl-footerActionLink:hover {
+  color: #a5b4fc !important;
+  text-decoration: underline !important;
+}
+
+.cl-formFieldInputShowPasswordButton {
+  color: #94a3b8 !important;
+}
+
+.cl-formFieldInputShowPasswordButton:hover {
+  color: #f8fafc !important;
+}
+
+.cl-identityPreviewText {
+  color: #f8fafc !important;
+}
+
+.cl-identityPreviewEditButton {
+  color: #818cf8 !important;
+}
+
+.cl-formFieldSuccessText {
+  color: #34d399 !important;
+}
+
+.cl-formFieldErrorText {
+  color: #fb7185 !important;
+  font-weight: 500 !important;
+}
+
+.cl-alert {
+  background-color: rgba(244, 63, 94, 0.1) !important;
+  border: 1px solid rgba(244, 63, 94, 0.25) !important;
+  color: #fda4af !important;
+  border-radius: 0.75rem !important;
+}
+
+.cl-alertText {
+  color: #fda4af !important;
+}
+
+/* UserButton Dropdown / Popover */
+.cl-userButtonPopoverCard {
+  background-color: rgba(14, 19, 31, 0.95) !important;
+  border: 1px solid rgba(255, 255, 255, 0.1) !important;
+  border-radius: 1rem !important;
+  box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.6) !important;
+  backdrop-filter: blur(20px) !important;
+  -webkit-backdrop-filter: blur(20px) !important;
+}
+
+.cl-userButtonPopoverActionButton {
+  color: #cbd5e1 !important;
+  border-radius: 0.5rem !important;
+}
+
+.cl-userButtonPopoverActionButton:hover {
+  background-color: rgba(255, 255, 255, 0.08) !important;
+  color: #ffffff !important;
+}
+
+.cl-userButtonPopoverActionButtonText {
+  color: #cbd5e1 !important;
+}
+
+.cl-userButtonPopoverActionButtonIcon {
+  color: #94a3b8 !important;
+}
+
+.cl-userPreviewMainIdentifier {
+  color: #f8fafc !important;
+  font-weight: 600 !important;
+}
+
+.cl-userPreviewSecondaryIdentifier {
+  color: #94a3b8 !important;
+}
+

@@ -1,28 +1,37 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useUser } from '@clerk/nextjs';
 import { apiClient } from '@/lib/api-client';
 import { CustomTool, UserToolDeployment, AgentRunResponse } from '@/lib/types';
+import { appToast } from '@/lib/toast';
 import {
   X,
   Play,
   CheckCircle2,
   AlertTriangle,
+  AlertCircle,
   XCircle,
-  KeyRound,
   ShieldAlert,
   Loader2,
-  RefreshCw,
-  Terminal,
   Share2,
   Layers,
-  Clock,
-  ChevronDown,
   Copy,
   Check,
   GitBranch,
+  ArrowRight,
+  ArrowLeft,
+  FileText,
+  UploadCloud,
+  Trash2,
+  Image as ImageIcon,
+  ChevronDown,
+  ChevronUp,
+  FileCode,
+  Calendar,
+  Mail,
+  HardDrive,
 } from 'lucide-react';
 
 interface ToolExecuteModalProps {
@@ -31,6 +40,35 @@ interface ToolExecuteModalProps {
   onClose: () => void;
   userDeployments?: UserToolDeployment[];
   onOpenDeploy?: (tool: CustomTool) => void;
+}
+
+function formatFileSize(bytes: number): string {
+  if (!bytes || bytes === 0) return '0 B';
+  const k = 1024;
+  const sizes = ['B', 'KB', 'MB', 'GB'];
+  const i = Math.floor(Math.log(bytes) / Math.log(k));
+  return `${parseFloat((bytes / Math.pow(k, i)).toFixed(1))} ${sizes[i]}`;
+}
+
+function isFileProperty(key: string, prop: any): boolean {
+  const type = (prop?.type || '').toLowerCase();
+  const format = (prop?.format || '').toLowerCase();
+  const title = (prop?.title || '').toLowerCase();
+  const keyLower = key.toLowerCase();
+
+  return (
+    type === 'file' ||
+    type === 'image' ||
+    format === 'file' ||
+    format === 'image' ||
+    format === 'document' ||
+    (type === 'string' &&
+      (format === 'file' ||
+        keyLower.includes('file') ||
+        keyLower.includes('image') ||
+        title.includes('file') ||
+        title.includes('image')))
+  );
 }
 
 export function ToolExecuteModal({
@@ -43,14 +81,27 @@ export function ToolExecuteModal({
   const { user } = useUser();
   const currentUserId = user?.id || 'guest_user';
 
-  // Deployments for this specific tool
+  // Navigation Steps: 1 = Select Instance, 2 = Fill Inputs & Execute
+  const [step, setStep] = useState<1 | 2>(1);
+
+  // Deployments state
   const [deployments, setDeployments] = useState<UserToolDeployment[]>([]);
   const [selectedDeploymentId, setSelectedDeploymentId] = useState<number | null>(null);
   const [isLoadingDeployments, setIsLoadingDeployments] = useState(false);
   const [copiedWebhook, setCopiedWebhook] = useState(false);
 
-  // Runtime payload input for execution (optional webhook/test payload)
-  const [runtimePayload, setRuntimePayload] = useState('{\n  "event": "manual_app_execution",\n  "status": "active"\n}');
+  // Execution Form Values (from tool.form_schema)
+  const [executeValues, setExecuteValues] = useState<Record<string, any>>({});
+  const [touchedFields, setTouchedFields] = useState<Record<string, boolean>>({});
+  const [fileFieldInfos, setFileFieldInfos] = useState<
+    Record<string, Array<{ name: string; size: number; type: string; previewUrl?: string; data?: string }>>
+  >({});
+  const [dragOverField, setDragOverField] = useState<string | null>(null);
+  const [manualPathModes, setManualPathModes] = useState<Record<string, boolean>>({});
+
+  // Optional raw JSON payload
+  const [runtimePayload, setRuntimePayload] = useState('');
+  const [showAdvancedPayload, setShowAdvancedPayload] = useState(false);
 
   // Execution state
   const [isRunning, setIsRunning] = useState(false);
@@ -60,12 +111,33 @@ export function ToolExecuteModal({
   // HITL decision in flight
   const [isDeciding, setIsDeciding] = useState(false);
 
-  // Fetch or filter user deployments on open
+  // Tool Overview (Description & Confirmed Tasks) toggle
+  const [isOverviewExpanded, setIsOverviewExpanded] = useState(true);
+
+  // Parse task points from tool.tasks for atomic step display
+  const taskPoints = useMemo(() => {
+    if (!tool?.tasks) return [];
+    return tool.tasks
+      .split('\n')
+      .map((line) => line.trim())
+      .filter(Boolean)
+      .map((line) => line.replace(/^[-*•]\s*/, '').replace(/^\d+[\.\)]\s*/, '').trim());
+  }, [tool?.tasks]);
+
+  // Reset state on open or tool change
   useEffect(() => {
     if (!isOpen || !tool) return;
 
+    setStep(1);
+    setIsOverviewExpanded(true);
     setExecutionResponse(null);
     setExecutionError(null);
+    setTouchedFields({});
+    setFileFieldInfos({});
+    setDragOverField(null);
+    setManualPathModes({});
+    setRuntimePayload('');
+    setShowAdvancedPayload(false);
 
     async function loadDeployments() {
       setIsLoadingDeployments(true);
@@ -94,9 +166,163 @@ export function ToolExecuteModal({
     loadDeployments();
   }, [isOpen, tool, currentUserId, propDeployments]);
 
-  if (!isOpen || !tool) return null;
+  // Selected deployment object
+  const selectedDeployment = useMemo(() => {
+    return deployments.find((d) => d.id === selectedDeploymentId) || deployments[0] || null;
+  }, [deployments, selectedDeploymentId]);
 
-  const selectedDeployment = deployments.find((d) => d.id === selectedDeploymentId) || deployments[0];
+  // Initialize Step 2 Form Values when an instance is chosen
+  const initializeStep2Values = useCallback(
+    (dep: UserToolDeployment | null) => {
+      if (!tool?.form_schema?.properties) {
+        setExecuteValues({});
+        return;
+      }
+      const initial: Record<string, any> = {};
+      const savedConfig = dep?.config_data || {};
+
+      Object.entries(tool.form_schema.properties).forEach(([key, prop]) => {
+        if (savedConfig[key] !== undefined && savedConfig[key] !== null && savedConfig[key] !== '') {
+          initial[key] = savedConfig[key];
+        } else if (prop.default !== undefined) {
+          initial[key] = prop.default;
+        } else {
+          initial[key] = prop.type === 'boolean' ? false : '';
+        }
+      });
+
+      setExecuteValues(initial);
+      setTouchedFields({});
+    },
+    [tool]
+  );
+
+  // Handle advancing from Step 1 to Step 2
+  const handleProceedToStep2 = () => {
+    if (!selectedDeployment) {
+      appToast.warning('Select an Instance', {
+        description: 'Please select a deployed instance before proceeding.',
+      });
+      return;
+    }
+    initializeStep2Values(selectedDeployment);
+    setStep(2);
+    setExecutionResponse(null);
+    setExecutionError(null);
+  };
+
+  // Multiple files selection helper
+  const handleFilesSelect = useCallback((key: string, files: FileList | File[] | null, append = true) => {
+    if (!files || files.length === 0) {
+      setExecuteValues((prev) => {
+        const copy = { ...prev };
+        delete copy[key];
+        return copy;
+      });
+      setFileFieldInfos((prev) => {
+        const copy = { ...prev };
+        delete copy[key];
+        return copy;
+      });
+      setTouchedFields((prev) => ({ ...prev, [key]: true }));
+      return;
+    }
+
+    const fileList = Array.from(files);
+    const readPromises = fileList.map((file) => {
+      return new Promise<{ name: string; size: number; type: string; previewUrl?: string; data: string }>((resolve) => {
+        const reader = new FileReader();
+        reader.onload = () => {
+          const dataUrl = reader.result as string;
+          resolve({
+            name: file.name,
+            type: file.type || 'application/octet-stream',
+            size: file.size,
+            previewUrl: file.type.startsWith('image/') ? dataUrl : undefined,
+            data: dataUrl,
+          });
+        };
+        reader.readAsDataURL(file);
+      });
+    });
+
+    Promise.all(readPromises).then((newItems) => {
+      setFileFieldInfos((prev) => {
+        const existing = append ? (prev[key] || []) : [];
+        return { ...prev, [key]: [...existing, ...newItems] };
+      });
+
+      setExecuteValues((prev) => {
+        const existing = append && Array.isArray(prev[key])
+          ? prev[key]
+          : prev[key] && typeof prev[key] === 'object' && prev[key].data
+          ? [prev[key]]
+          : [];
+        const combined = [...existing, ...newItems];
+        return {
+          ...prev,
+          [key]: combined.length === 1 ? combined[0] : combined,
+        };
+      });
+
+      setTouchedFields((prev) => ({ ...prev, [key]: true }));
+    });
+  }, []);
+
+  // Individual file removal helper
+  const handleRemoveFileItem = useCallback((key: string, index: number) => {
+    setFileFieldInfos((prev) => {
+      const existing = prev[key] || [];
+      const updated = existing.filter((_, idx) => idx !== index);
+      if (updated.length === 0) {
+        const copy = { ...prev };
+        delete copy[key];
+        return copy;
+      }
+      return { ...prev, [key]: updated };
+    });
+
+    setExecuteValues((prev) => {
+      const existing = Array.isArray(prev[key])
+        ? prev[key]
+        : prev[key] && typeof prev[key] === 'object' && prev[key].data
+        ? [prev[key]]
+        : [];
+      const updated = existing.filter((_: any, idx: number) => idx !== index);
+      if (updated.length === 0) {
+        const copy = { ...prev };
+        delete copy[key];
+        return copy;
+      }
+      return {
+        ...prev,
+        [key]: updated.length === 1 ? updated[0] : updated,
+      };
+    });
+  }, []);
+
+  // Form schema properties and validation for Step 2
+  const properties = tool?.form_schema?.properties || {};
+  const requiredKeys = tool?.form_schema?.required || [];
+
+  const missingRequiredKeys = useMemo(() => {
+    return requiredKeys.filter((key) => {
+      const val = executeValues[key];
+      if (val === undefined || val === null) return true;
+      if (Array.isArray(val)) {
+        return val.length === 0;
+      }
+      if (typeof val === 'object') {
+        if (val.data || val.name || val.file_path) return false;
+        return Object.keys(val).length === 0;
+      }
+      return String(val).trim() === '';
+    });
+  }, [requiredKeys, executeValues]);
+
+  const areAllRequiredFieldsFilled = missingRequiredKeys.length === 0;
+
+  if (!isOpen || !tool) return null;
 
   const host = typeof window !== 'undefined' ? window.location.origin : '';
   const activeWebhookSecret = selectedDeployment?.user_webhook_secret || tool.webhook_secret;
@@ -106,41 +332,65 @@ export function ToolExecuteModal({
     if (!activeWebhookUrl) return;
     navigator.clipboard.writeText(activeWebhookUrl);
     setCopiedWebhook(true);
+    appToast.info('Webhook Copied', { description: 'Inbound webhook URL copied to clipboard.' });
     setTimeout(() => setCopiedWebhook(false), 2000);
   };
 
+  // Execution submit handler
   const handleRunAgent = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedDeployment) return;
+
+    if (!areAllRequiredFieldsFilled) {
+      const touched: Record<string, boolean> = {};
+      requiredKeys.forEach((k) => {
+        touched[k] = true;
+      });
+      setTouchedFields(touched);
+      appToast.warning('Missing Required Inputs', {
+        description: `Please fill in all ${missingRequiredKeys.length} required tool input fields to execute.`,
+      });
+      return;
+    }
 
     setIsRunning(true);
     setExecutionError(null);
     setExecutionResponse(null);
 
-    let parsedPayload: Record<string, any> = {};
-    try {
-      if (runtimePayload.trim()) {
-        parsedPayload = JSON.parse(runtimePayload);
+    const finalInputData: Record<string, any> = {
+      ...executeValues,
+    };
+
+    if (runtimePayload.trim()) {
+      try {
+        const parsed = JSON.parse(runtimePayload.trim());
+        Object.assign(finalInputData, parsed);
+      } catch {
+        finalInputData.raw_payload = runtimePayload.trim();
       }
-    } catch {
-      parsedPayload = { raw_payload: runtimePayload.trim() };
     }
 
     try {
       const res = await apiClient.runAgent({
         tool_id: tool.id,
         user_id: currentUserId,
-        input_data: parsedPayload,
+        input_data: finalInputData,
         deploy_tool_data: selectedDeployment.config_data || {},
       });
       setExecutionResponse(res);
+      appToast.success('Execution Started', {
+        description: `Workflow run dispatched for "${tool.title}".`,
+      });
     } catch (err: any) {
-      setExecutionError(err.message || 'Execution failed. Please verify backend connection.');
+      const msg = err.message || 'Execution failed. Please verify backend connection.';
+      setExecutionError(msg);
+      appToast.error('Execution Failed', { description: msg });
     } finally {
       setIsRunning(false);
     }
   };
 
+  // HITL decision handler
   const handleDecision = async (decision: 'approve' | 'reject') => {
     if (!executionResponse?.thread_id) return;
     setIsDeciding(true);
@@ -152,12 +402,17 @@ export function ToolExecuteModal({
         decision,
       });
       setExecutionResponse(res);
+      appToast.success(`Decision: ${decision === 'approve' ? 'Approved' : 'Terminated'}`, {
+        description: `Execution workflow resumed.`,
+      });
     } catch (err: any) {
       setExecutionError(err.message || `Failed to submit ${decision} decision.`);
     } finally {
       setIsDeciding(false);
     }
   };
+
+  const selectedIndex = deployments.findIndex((d) => d.id === selectedDeployment?.id);
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-md overflow-y-auto">
@@ -167,18 +422,25 @@ export function ToolExecuteModal({
         exit={{ opacity: 0, scale: 0.96 }}
         className="w-full max-w-2xl my-8 rounded-2xl border border-slate-800 bg-slate-900 shadow-2xl flex flex-col max-h-[90vh] overflow-hidden"
       >
-        {/* Modal Header */}
+        {/* Modal Header with Step Flow Indicator */}
         <div className="flex items-center justify-between px-6 py-4 border-b border-slate-800 bg-slate-950/40 shrink-0">
           <div className="flex items-center gap-3">
             <div className="w-8 h-8 rounded-lg bg-indigo-600/20 border border-indigo-500/30 flex items-center justify-center text-indigo-400">
               <Play className="w-4 h-4 fill-current" />
             </div>
             <div>
-              <h2 className="text-base font-bold text-white">
-                Execute {tool.title}
-              </h2>
-              <p className="text-xs text-slate-400 font-mono">
-                {tool.slug}
+              <div className="flex items-center gap-2">
+                <h2 className="text-base font-bold text-white">
+                  Execute Tool: {tool.title}
+                </h2>
+                <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-indigo-500/10 text-indigo-300 border border-indigo-500/20">
+                  {step === 1 ? 'Step 1: Select Instance' : 'Step 2: Fill Inputs & Run'}
+                </span>
+              </div>
+              <p className="text-xs text-slate-400">
+                {step === 1
+                  ? 'Select the deployed instance that powers this automation.'
+                  : `Configuring operational inputs for Instance #${selectedIndex + 1}.`}
               </p>
             </div>
           </div>
@@ -192,6 +454,67 @@ export function ToolExecuteModal({
 
         {/* Modal Body */}
         <div className="flex-1 overflow-y-auto p-6 space-y-6">
+          {/* Tool Concept Description & Confirmed Tasks Card */}
+          <div className="p-4 rounded-xl bg-slate-950/70 border border-slate-800 shadow-inner">
+            <div className="flex items-center justify-between">
+              <span className="text-[10px] font-mono text-indigo-400 uppercase tracking-wider flex items-center gap-1.5 font-semibold">
+                <FileText className="w-3.5 h-3.5 text-indigo-400" />
+                <span>Tool Description</span>
+              </span>
+              <button
+                type="button"
+                onClick={() => setIsOverviewExpanded((prev) => !prev)}
+                className="text-[11px] text-slate-400 hover:text-slate-200 flex items-center gap-1 transition-colors px-2 py-0.5 rounded-md hover:bg-slate-800/60"
+              >
+                <span>{isOverviewExpanded ? 'Collapse' : 'Expand'}</span>
+                {isOverviewExpanded ? (
+                  <ChevronUp className="w-3.5 h-3.5" />
+                ) : (
+                  <ChevronDown className="w-3.5 h-3.5" />
+                )}
+              </button>
+            </div>
+
+            {isOverviewExpanded ? (
+              <div className="mt-2.5 space-y-3">
+                <p className="text-xs text-slate-300 leading-relaxed whitespace-pre-wrap">
+                  {tool.description || 'No description provided for this AI tool.'}
+                </p>
+
+                {tool.tasks && taskPoints.length > 0 && (
+                  <div className="pt-2.5 border-t border-slate-800/80">
+                    <div className="flex items-center gap-1.5 mb-2">
+                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
+                      <span className="text-[10px] font-mono text-emerald-400 uppercase tracking-wider font-semibold">
+                        Execution Tasks {taskPoints.length > 1 ? `(${taskPoints.length} steps)` : ''}
+                      </span>
+                    </div>
+
+                    {taskPoints.length > 1 ? (
+                      <div className="space-y-1.5 pl-0.5">
+                        {taskPoints.map((task, idx) => (
+                          <div key={idx} className="flex items-start gap-2.5 text-xs">
+                            <span className="w-4 h-4 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 flex items-center justify-center text-[10px] font-mono font-bold shrink-0 mt-0.5">
+                              {idx + 1}
+                            </span>
+                            <span className="leading-relaxed text-slate-200">{task}</span>
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <p className="text-xs text-slate-300 leading-relaxed">
+                        {taskPoints[0]}
+                      </p>
+                    )}
+                  </div>
+                )}
+              </div>
+            ) : (
+              <p className="mt-1 text-xs text-slate-400 truncate">
+                {tool.description || 'No description provided.'}
+              </p>
+            )}
+          </div>
           {isLoadingDeployments ? (
             <div className="p-12 text-center space-y-2">
               <Loader2 className="w-6 h-6 animate-spin text-indigo-400 mx-auto" />
@@ -204,11 +527,9 @@ export function ToolExecuteModal({
                 <Share2 className="w-6 h-6" />
               </div>
               <div className="space-y-1">
-                <h3 className="text-sm font-bold text-white">
-                  Tool Deployment Required
-                </h3>
+                <h3 className="text-sm font-bold text-white">Tool Deployment Required</h3>
                 <p className="text-xs text-slate-400 max-w-sm mx-auto leading-relaxed">
-                  You have not deployed this tool yet. Deployment is required so that the tool has your configured endpoints and email credentials.
+                  You have not deployed this tool yet. Deployment provisions a dedicated webhook endpoint and sets up authentication credentials.
                 </p>
               </div>
               <button
@@ -222,195 +543,634 @@ export function ToolExecuteModal({
                 <Share2 className="w-4 h-4" />
                 <span>Deploy This Tool Now</span>
               </button>
-
-              {/* Optional Shared Webhook Endpoint */}
-              {activeWebhookUrl && (
-                <div className="p-3.5 rounded-xl bg-slate-900/60 border border-slate-800 text-left space-y-2 mt-2">
-                  <div className="flex items-center justify-between">
-                    <span className="text-[11px] font-semibold text-slate-300 flex items-center gap-1.5">
-                      <GitBranch className="w-3.5 h-3.5 text-cyan-400" />
-                      <span>Shared Tool Webhook Endpoint</span>
-                    </span>
-                    <span className="text-[10px] text-cyan-400 bg-cyan-500/10 px-2 py-0.5 rounded-full border border-cyan-500/20 font-mono">
-                      POST
-                    </span>
-                  </div>
-                  <div className="flex items-center gap-2 p-1.5 pl-2.5 rounded-lg bg-slate-950 border border-slate-800">
-                    <code className="text-[11px] font-mono text-cyan-300 truncate flex-1 select-all">
-                      {activeWebhookUrl}
-                    </code>
-                    <button
-                      type="button"
-                      onClick={handleCopyWebhook}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-white text-[11px] font-medium transition-all shrink-0"
-                    >
-                      {copiedWebhook ? (
-                        <>
-                          <Check className="w-3 h-3 text-emerald-400" />
-                          <span>Copied</span>
-                        </>
-                      ) : (
-                        <>
-                          <Copy className="w-3 h-3" />
-                          <span>Copy</span>
-                        </>
-                      )}
-                    </button>
-                  </div>
-                </div>
-              )}
             </div>
-          ) : (
-            /* User has 1+ deployments */
-            <form onSubmit={handleRunAgent} className="space-y-5">
-              {/* Deployment Instance Selector */}
-              <div className="space-y-2">
-                <div className="flex items-center justify-between">
-                  <label className="text-xs font-bold text-slate-200 uppercase tracking-wider flex items-center gap-2">
+          ) : step === 1 ? (
+            /* =========================================================================
+             * STEP 1: Select Deployed Instance & View Details
+             * ========================================================================= */
+            <div className="space-y-5">
+              <div className="flex items-center justify-between">
+                <div>
+                  <h4 className="text-xs font-bold text-slate-200 uppercase tracking-wider flex items-center gap-2">
                     <Layers className="w-3.5 h-3.5 text-indigo-400" />
                     <span>Select Deployed Instance</span>
-                  </label>
-                  <span className="text-[10px] text-indigo-300 font-mono bg-indigo-500/10 px-2 py-0.5 rounded border border-indigo-500/20">
-                    {deployments.length} instance{deployments.length === 1 ? '' : 's'} available
-                  </span>
+                  </h4>
+                  <p className="text-[11px] text-slate-400 mt-0.5">
+                    Choose which deployed environment you wish to execute.
+                  </p>
                 </div>
+                <span className="text-[10px] text-indigo-300 font-mono bg-indigo-500/10 px-2 py-0.5 rounded border border-indigo-500/20">
+                  {deployments.length} instance{deployments.length === 1 ? '' : 's'} available
+                </span>
+              </div>
 
-                <div className="grid grid-cols-1 gap-2">
-                  {deployments.map((dep, idx) => {
-                    const isSelected = dep.id === selectedDeployment?.id;
-                    const emailChannel = dep.config_data?.email_channel_choice || 'platform_default';
-                    const targetEmail = dep.config_data?.user_email || dep.config_data?.personal_email || 'default';
-                    const targetApi = dep.config_data?.forward_api_url || dep.config_data?.api_url || '';
+              {/* Instances List */}
+              <div className="grid grid-cols-1 gap-3">
+                {deployments.map((dep, idx) => {
+                  const isSelected = dep.id === selectedDeployment?.id;
+                  const emailChannel = dep.config_data?.email_channel_choice || 'platform_default';
+                  const targetEmail =
+                    dep.config_data?.user_email || dep.config_data?.personal_email || '';
+                  const googleFileName = dep.config_data?.google_file_name;
+                  const depWebhookSecret = dep.user_webhook_secret;
+                  const depWebhookUrl = depWebhookSecret
+                    ? `${host}/api/proxy/webhooks/${depWebhookSecret}/`
+                    : '';
 
-                    return (
-                      <div
-                        key={dep.id}
-                        onClick={() => setSelectedDeploymentId(dep.id)}
-                        className={`p-3.5 rounded-xl border cursor-pointer transition-all flex items-start justify-between gap-3 ${
-                          isSelected
-                            ? 'bg-indigo-950/40 border-indigo-500 ring-1 ring-indigo-500/50'
-                            : 'bg-slate-950/60 border-slate-800 hover:border-slate-700'
-                        }`}
-                      >
+                  return (
+                    <div
+                      key={dep.id}
+                      onClick={() => setSelectedDeploymentId(dep.id)}
+                      className={`p-4 rounded-xl border cursor-pointer transition-all space-y-3 ${
+                        isSelected
+                          ? 'bg-indigo-950/40 border-indigo-500 ring-1 ring-indigo-500/50 shadow-md shadow-indigo-950/30'
+                          : 'bg-slate-950/60 border-slate-800 hover:border-slate-700'
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-3">
                         <div className="space-y-1 min-w-0">
-                          <div className="flex items-center gap-2">
-                            <span className="text-xs font-bold text-white">
-                              Instance #{idx + 1}
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="text-xs font-bold text-white flex items-center gap-1.5">
+                              <span>Instance #{idx + 1}</span>
+                              {isSelected && (
+                                <span className="text-[10px] font-mono text-indigo-400 font-normal">
+                                  (Selected)
+                                </span>
+                              )}
                             </span>
-                            <span className="text-[10px] font-mono text-slate-400">
+                            <span className="text-[10px] font-mono text-slate-400 bg-slate-900 px-1.5 py-0.5 rounded border border-slate-800">
                               ID: {dep.id}
                             </span>
-                            <span className="text-[10px] px-2 py-0.2 rounded-full bg-slate-800 text-slate-300 capitalize">
-                              {emailChannel.replace('_', ' ')}
+                            <span className="text-[10px] px-2 py-0.5 rounded-full bg-slate-800/80 text-slate-300 capitalize border border-slate-700/60 flex items-center gap-1.5">
+                              {(emailChannel === 'gmail' || emailChannel === 'oauth' || dep.config_data?.email_service === 'gmail') && (
+                                <img
+                                  src="/google/Gmail_Logo_512px.webp"
+                                  alt="Gmail"
+                                  className="w-3 h-3 object-contain shrink-0"
+                                />
+                              )}
+                              <span>{emailChannel.replace('_', ' ')}</span>
                             </span>
+                            {dep.requires_hitl && (
+                              <span className="text-[10px] px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/30 font-semibold">
+                                HITL Gatekeeper Active
+                              </span>
+                            )}
                           </div>
 
-                          <div className="text-[11px] text-slate-400 space-y-0.5 truncate">
+                          <div className="text-[11px] text-slate-400 space-y-1 pt-1">
                             {targetEmail && (
-                              <p className="truncate">Email: <span className="text-slate-200">{targetEmail}</span></p>
+                              <p className="flex items-center gap-1.5 truncate">
+                                <Mail className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
+                                <span>Email:</span>
+                                <span className="text-slate-200 font-medium">{targetEmail}</span>
+                              </p>
                             )}
-                            {targetApi && (
-                              <p className="truncate">API: <span className="text-slate-200 font-mono">{targetApi}</span></p>
+
+                            {googleFileName && (
+                              <p className="flex items-center gap-1.5 truncate">
+                                <HardDrive className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                                <span>Connected Drive File:</span>
+                                <span className="text-emerald-300 font-medium truncate">
+                                  {googleFileName}
+                                </span>
+                              </p>
                             )}
-                            <p className="text-[10px] text-slate-500">
-                              Deployed on {new Date(dep.created_at).toLocaleDateString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}
+
+                            <p className="flex items-center gap-1.5 text-[10px] text-slate-500">
+                              <Calendar className="w-3 h-3 text-slate-500 shrink-0" />
+                              <span>
+                                Deployed on{' '}
+                                {new Date(dep.created_at).toLocaleDateString([], {
+                                  month: 'short',
+                                  day: 'numeric',
+                                  year: 'numeric',
+                                  hour: '2-digit',
+                                  minute: '2-digit',
+                                })}
+                              </span>
                             </p>
                           </div>
                         </div>
 
-                        <input
-                          type="radio"
-                          name="selectedDeployment"
-                          checked={isSelected}
-                          onChange={() => setSelectedDeploymentId(dep.id)}
-                          className="mt-1 text-indigo-600 focus:ring-0 bg-slate-900 border-slate-700 shrink-0"
-                        />
+                        <div className="shrink-0 pt-0.5">
+                          <input
+                            type="radio"
+                            name="selectedDeployment"
+                            checked={isSelected}
+                            onChange={() => setSelectedDeploymentId(dep.id)}
+                            className="w-4 h-4 text-indigo-600 focus:ring-0 bg-slate-900 border-slate-700"
+                          />
+                        </div>
                       </div>
-                    );
-                  })}
-                </div>
+
+                      {/* Webhook URL Endpoint for this instance */}
+                      {depWebhookUrl && (
+                        <div className="pt-2 border-t border-slate-800/80 flex items-center justify-between gap-2 text-[10px]">
+                          <span className="font-mono text-cyan-400/80 truncate select-all flex-1">
+                            {depWebhookUrl}
+                          </span>
+                          <span className="text-slate-500 font-mono shrink-0">Dedicated Webhook</span>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
 
-              {/* Deployed Inbound Webhook URL Box */}
-              {activeWebhookUrl && (
-                <div className="p-4 rounded-xl bg-slate-950/80 border border-slate-800 space-y-2.5">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-semibold text-slate-300 flex items-center gap-1.5">
-                      <GitBranch className="w-3.5 h-3.5 text-cyan-400" />
-                      <span>Inbound Webhook URL</span>
-                    </span>
-                    <span className="text-[10px] text-cyan-400 bg-cyan-500/10 px-2 py-0.5 rounded-full border border-cyan-500/20 font-mono">
-                      POST Endpoint
-                    </span>
-                  </div>
-
-                  <p className="text-[11px] text-slate-400 leading-relaxed">
-                    Trigger this deployed tool instance from external systems (Stripe, GitHub, Zapier, curl) by dispatching an HTTP POST request to this endpoint.
-                  </p>
-
-                  <div className="flex items-center gap-2 p-1.5 pl-3 rounded-lg bg-slate-900 border border-slate-800">
-                    <code className="text-xs font-mono text-cyan-300 truncate flex-1 select-all">
-                      {activeWebhookUrl}
-                    </code>
-                    <button
-                      type="button"
-                      onClick={handleCopyWebhook}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-medium transition-all active:scale-95 shrink-0"
-                    >
-                      {copiedWebhook ? (
-                        <>
-                          <Check className="w-3.5 h-3.5 text-emerald-300" />
-                          <span>Copied!</span>
-                        </>
-                      ) : (
-                        <>
-                          <Copy className="w-3.5 h-3.5" />
-                          <span>Copy URL</span>
-                        </>
-                      )}
-                    </button>
-                  </div>
-                </div>
-              )}
-
-              {/* Display Selected Instance Config Data Preview */}
+              {/* Selected Instance Configuration Deep-Dive Preview */}
               {selectedDeployment && (
-                <div className="p-4 rounded-xl bg-slate-950/80 border border-slate-800 space-y-2 text-xs">
-                  <div className="flex items-center justify-between pb-1 border-b border-slate-800">
-                    <span className="font-semibold text-slate-300">
-                      Configuration for this Execution
+                <div className="p-4 rounded-xl bg-slate-950/80 border border-slate-800 space-y-2.5">
+                  <div className="flex items-center justify-between pb-1.5 border-b border-slate-800">
+                    <span className="text-xs font-semibold text-slate-300 flex items-center gap-1.5">
+                      <FileCode className="w-3.5 h-3.5 text-indigo-400" />
+                      <span>Configuration Details for Instance #{selectedIndex + 1}</span>
                     </span>
-                    <span className="text-[10px] text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded-full border border-emerald-500/20">
+                    <span className="text-[10px] text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded-full border border-emerald-500/20 font-mono">
                       Active Instance Data
                     </span>
                   </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px] pt-1">
-                    {Object.entries(selectedDeployment.config_data || {}).map(([k, v]) => (
-                      <div key={k} className="p-2 rounded-lg bg-slate-900/60 border border-slate-800/80">
-                        <span className="text-slate-400 block font-mono text-[10px] uppercase">{k}</span>
-                        <span className="text-slate-200 truncate block mt-0.5">{String(v)}</span>
+                  {activeWebhookUrl && (
+                    <div className="space-y-1 pt-0.5">
+                      <span className="text-[10px] font-mono text-slate-400 uppercase tracking-wider block">
+                        Instance Inbound Webhook Endpoint
+                      </span>
+                      <div className="flex items-center gap-2 p-1.5 pl-2.5 rounded-lg bg-slate-900 border border-slate-800">
+                        <code className="text-xs font-mono text-cyan-300 truncate flex-1 select-all">
+                          {activeWebhookUrl}
+                        </code>
+                        <button
+                          type="button"
+                          onClick={handleCopyWebhook}
+                          className="p-1.5 rounded-md bg-slate-800 hover:bg-slate-700 text-slate-200 hover:text-white text-xs transition-colors shrink-0 flex items-center gap-1"
+                        >
+                          {copiedWebhook ? (
+                            <>
+                              <Check className="w-3.5 h-3.5 text-emerald-400" />
+                              <span className="text-[10px] text-emerald-400">Copied</span>
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="w-3.5 h-3.5" />
+                              <span className="text-[10px]">Copy</span>
+                            </>
+                          )}
+                        </button>
                       </div>
-                    ))}
-                  </div>
+                    </div>
+                  )}
+
+                  {Object.keys(selectedDeployment.config_data || {}).length > 0 && (
+                    <div className="pt-2">
+                      <span className="text-[10px] font-mono text-slate-400 uppercase tracking-wider block mb-1.5">
+                        Saved Deployment Parameters
+                      </span>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px]">
+                        {Object.entries(selectedDeployment.config_data || {}).map(([k, v]) => (
+                          <div
+                            key={k}
+                            className="p-2 rounded-lg bg-slate-900/60 border border-slate-800/80"
+                          >
+                            <span className="text-slate-400 font-mono text-[10px] uppercase flex items-center gap-1">
+                              {(k.includes('google_file') || k === 'file_access_choice') && (
+                                <HardDrive className="w-3 h-3 text-emerald-400 shrink-0" />
+                              )}
+                              {(k.includes('gmail') || (k === 'email_service' && String(v) === 'gmail')) && (
+                                <img
+                                  src="/google/Gmail_Logo_512px.webp"
+                                  alt="Gmail"
+                                  className="w-3 h-3 object-contain shrink-0"
+                                />
+                              )}
+                              <span>{k}</span>
+                            </span>
+                            <span className="text-slate-200 truncate block mt-0.5">
+                              {String(v)}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
                 </div>
               )}
+            </div>
+          ) : (
+            /* =========================================================================
+             * STEP 2: Fill Tool Inputs & Execute
+             * ========================================================================= */
+            <form onSubmit={handleRunAgent} className="space-y-6">
+              {/* Top Banner showing Selected Instance Context */}
+              <div className="flex items-center justify-between p-3 rounded-xl bg-indigo-950/40 border border-indigo-500/30 text-xs">
+                <div className="flex items-center gap-2 min-w-0">
+                  <div className="w-6 h-6 rounded-md bg-indigo-600/20 text-indigo-400 flex items-center justify-center shrink-0">
+                    <Layers className="w-3.5 h-3.5" />
+                  </div>
+                  <div className="min-w-0">
+                    <span className="text-white font-bold block truncate">
+                      Running with Instance #{selectedIndex + 1} (ID: {selectedDeployment?.id})
+                    </span>
+                    <span className="text-slate-400 text-[10px] flex items-center gap-1.5 truncate">
+                      <span>{selectedDeployment?.config_data?.user_email || 'Default identity'}</span>
+                      <span>•</span>
+                      <span className="flex items-center gap-1 capitalize">
+                        {(selectedDeployment?.config_data?.email_channel_choice === 'gmail' ||
+                          selectedDeployment?.config_data?.email_channel_choice === 'oauth' ||
+                          selectedDeployment?.config_data?.email_service === 'gmail') && (
+                          <img
+                            src="/google/Gmail_Logo_512px.webp"
+                            alt="Gmail"
+                            className="w-3 h-3 object-contain shrink-0"
+                          />
+                        )}
+                        {selectedDeployment?.config_data?.email_channel_choice || 'platform_default'}
+                      </span>
+                    </span>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setStep(1)}
+                  className="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-indigo-300 text-[11px] font-medium border border-indigo-500/30 transition-colors shrink-0"
+                >
+                  Change Instance
+                </button>
+              </div>
 
-              {/* Runtime Test/Trigger Payload (Optional) */}
-              <div>
-                <label className="block text-xs font-semibold text-slate-300 mb-1">
-                  Runtime Execution Payload (JSON)
-                </label>
-                <textarea
-                  rows={3}
-                  value={runtimePayload}
-                  onChange={(e) => setRuntimePayload(e.target.value)}
-                  placeholder="Enter JSON payload for execution..."
-                  className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs font-mono text-slate-200 focus:outline-none focus:border-indigo-500 resize-none"
-                />
-                <p className="text-[11px] text-slate-400 mt-1">
-                  Passed to the LangGraph pipeline along with the selected instance&apos;s deployment parameters.
-                </p>
+              {/* Schema Inputs Section */}
+              <div className="space-y-3">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <h4 className="text-xs font-bold text-slate-200 uppercase tracking-wider flex items-center gap-1.5">
+                      <span>Tool Execution Inputs</span>
+                    </h4>
+                    <p className="text-[11px] text-slate-400 mt-0.5">
+                      Fill in the required inputs for this specific automation run.
+                    </p>
+                  </div>
+                  {requiredKeys.length > 0 && (
+                    <span
+                      className={`text-[10px] font-mono px-2 py-0.5 rounded-full border ${
+                        areAllRequiredFieldsFilled
+                          ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/25'
+                          : 'bg-rose-500/15 text-rose-300 border-rose-500/30 font-semibold'
+                      }`}
+                    >
+                      {requiredKeys.length - missingRequiredKeys.length}/{requiredKeys.length} required
+                      filled
+                    </span>
+                  )}
+                </div>
+
+                {Object.keys(properties).length === 0 ? (
+                  <div className="p-4 rounded-xl bg-slate-950/60 border border-slate-800 text-center text-xs text-slate-400">
+                    This tool has no custom schema parameters defined. You can execute directly with the selected instance.
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 gap-3.5 p-4 rounded-xl bg-slate-950/50 border border-slate-800">
+                    {Object.entries(properties).map(([key, prop]) => {
+                      const isRequired = requiredKeys.includes(key);
+                      const val = executeValues[key];
+                      const isFilled =
+                        val !== undefined &&
+                        val !== null &&
+                        (typeof val === 'object'
+                          ? Boolean(val.data || val.name || val.file_path || Object.keys(val).length > 0)
+                          : String(val).trim() !== '');
+                      const isMissing = isRequired && !isFilled;
+
+                      return (
+                        <div key={key}>
+                          <div className="flex items-center justify-between mb-1">
+                            <label className="text-xs font-semibold text-slate-300 flex items-center gap-1">
+                              <span>{prop.title || key}</span>
+                              {isRequired && <span className="text-rose-400 font-bold">*</span>}
+                            </label>
+                            {isRequired && (
+                              <span
+                                className={`text-[10px] font-mono px-2 py-0.5 rounded-full border transition-colors ${
+                                  isFilled
+                                    ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/25'
+                                    : 'bg-rose-500/15 text-rose-300 border-rose-500/30'
+                                }`}
+                              >
+                                {isFilled ? 'Filled ✓' : 'Required'}
+                              </span>
+                            )}
+                          </div>
+
+                          {prop.type === 'boolean' ? (
+                            <label className="flex items-center gap-2 cursor-pointer mt-1">
+                              <input
+                                type="checkbox"
+                                checked={!!executeValues[key]}
+                                onChange={(e) =>
+                                  setExecuteValues((prev) => ({
+                                    ...prev,
+                                    [key]: e.target.checked,
+                                  }))
+                                }
+                                className="w-4 h-4 rounded text-indigo-600 bg-slate-900 border-slate-700"
+                              />
+                              <span className="text-xs text-slate-300">Enable</span>
+                            </label>
+                          ) : isFileProperty(key, prop) ? (
+                            /* File Upload Field */
+                            <div className="space-y-2 mt-1">
+                              {manualPathModes[key] ? (
+                                <div className="space-y-1.5">
+                                  <div className="flex items-center justify-between">
+                                    <span className="text-[11px] text-slate-400">
+                                      File path or URL:
+                                    </span>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setManualPathModes((prev) => ({ ...prev, [key]: false }))
+                                      }
+                                      className="text-[11px] text-indigo-400 hover:text-indigo-300 font-medium underline"
+                                    >
+                                      Switch to File Upload
+                                    </button>
+                                  </div>
+                                  <input
+                                    type="text"
+                                    value={
+                                      typeof executeValues[key] === 'string'
+                                        ? executeValues[key]
+                                        : executeValues[key]?.name || executeValues[key]?.data || ''
+                                    }
+                                    onChange={(e) =>
+                                      setExecuteValues((prev) => ({
+                                        ...prev,
+                                        [key]: e.target.value,
+                                      }))
+                                    }
+                                    onBlur={() =>
+                                      setTouchedFields((prev) => ({ ...prev, [key]: true }))
+                                    }
+                                    placeholder={`Enter ${prop.title || key} path or URL...`}
+                                    className={`w-full px-3 py-2 rounded-xl text-xs transition-colors focus:outline-none ${
+                                      isMissing && touchedFields[key]
+                                        ? 'bg-rose-950/20 border border-rose-500/80 text-white placeholder:text-rose-300/40 ring-1 ring-rose-500/30 focus:border-rose-500'
+                                        : 'bg-slate-900 border border-slate-700/80 text-slate-200 focus:border-indigo-500'
+                                    }`}
+                                  />
+                                </div>
+                              ) : (() => {
+                                const rawVal = executeValues[key];
+                                const currentFiles = (fileFieldInfos[key] && fileFieldInfos[key].length > 0)
+                                  ? fileFieldInfos[key]
+                                  : Array.isArray(rawVal) && rawVal.length > 0
+                                  ? rawVal.map((v: any) => ({
+                                      name: v?.name || 'Attached file',
+                                      size: v?.size || 0,
+                                      type: v?.type || '',
+                                      previewUrl: typeof v?.data === 'string' && v.data.startsWith('data:image') ? v.data : undefined,
+                                      data: typeof v?.data === 'string' ? v.data : '',
+                                    }))
+                                  : rawVal && typeof rawVal === 'object' && (rawVal.data || rawVal.name)
+                                  ? [{
+                                      name: rawVal.name || 'Attached file',
+                                      size: rawVal.size || 0,
+                                      type: rawVal.type || '',
+                                      previewUrl: typeof rawVal.data === 'string' && rawVal.data.startsWith('data:image') ? rawVal.data : undefined,
+                                      data: typeof rawVal.data === 'string' ? rawVal.data : '',
+                                    }]
+                                  : [];
+
+                                return currentFiles.length > 0 ? (
+                                  /* File Attached Preview List */
+                                  <div className="space-y-2">
+                                    <div className="space-y-1.5 max-h-56 overflow-y-auto pr-1">
+                                      {currentFiles.map((fileItem, fIdx) => (
+                                        <div
+                                          key={`${fileItem.name}-${fIdx}`}
+                                          className="flex items-center justify-between p-2.5 rounded-xl bg-slate-900 border border-slate-700/80 gap-3 hover:border-slate-600 transition-colors"
+                                        >
+                                          <div className="flex items-center gap-3 min-w-0">
+                                            {fileItem.previewUrl ? (
+                                              <img
+                                                src={fileItem.previewUrl}
+                                                alt={fileItem.name}
+                                                className="w-10 h-10 rounded-lg object-cover border border-slate-700 shrink-0 bg-slate-950"
+                                              />
+                                            ) : (
+                                              <div className="w-10 h-10 rounded-lg bg-indigo-500/10 border border-indigo-500/20 text-indigo-400 flex items-center justify-center shrink-0">
+                                                <FileText className="w-5 h-5" />
+                                              </div>
+                                            )}
+                                            <div className="min-w-0">
+                                              <p className="text-xs font-semibold text-slate-100 truncate max-w-[200px]" title={fileItem.name}>
+                                                {fileItem.name}
+                                              </p>
+                                              <div className="flex items-center gap-2 mt-0.5">
+                                                <span className="text-[10px] text-slate-400">
+                                                  {fileItem.size ? formatFileSize(fileItem.size) : 'Ready'}
+                                                </span>
+                                                <span className="text-[10px] text-emerald-400 font-medium">
+                                                  ✓ Ready to process
+                                                </span>
+                                              </div>
+                                            </div>
+                                          </div>
+                                          <div className="flex items-center gap-1.5 shrink-0">
+                                            <button
+                                              type="button"
+                                              onClick={() => handleRemoveFileItem(key, fIdx)}
+                                              className="p-1.5 rounded-lg text-slate-400 hover:text-rose-400 hover:bg-rose-500/10 transition-colors"
+                                              title="Remove this file"
+                                            >
+                                              <Trash2 className="w-4 h-4" />
+                                            </button>
+                                          </div>
+                                        </div>
+                                      ))}
+                                    </div>
+
+                                    <div className="flex items-center justify-between pt-1">
+                                      <label className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-800/80 hover:bg-slate-800 border border-slate-700/60 text-indigo-400 hover:text-indigo-300 text-xs font-medium cursor-pointer transition-colors">
+                                        <UploadCloud className="w-3.5 h-3.5" />
+                                        <span>+ Add more files</span>
+                                        <input
+                                          type="file"
+                                          multiple
+                                          accept={
+                                            (prop.title || key).toLowerCase().includes('image') ||
+                                            (prop.format || '').toLowerCase() === 'image'
+                                              ? 'image/*'
+                                              : 'image/*,.pdf,.doc,.docx,.txt,.csv'
+                                          }
+                                          onChange={(e) => {
+                                            if (e.target.files && e.target.files.length > 0) {
+                                              handleFilesSelect(key, e.target.files, true);
+                                            }
+                                          }}
+                                          className="hidden"
+                                        />
+                                      </label>
+                                      <button
+                                        type="button"
+                                        onClick={() => handleFilesSelect(key, null)}
+                                        className="text-xs text-rose-400 hover:text-rose-300 transition-colors"
+                                      >
+                                        Clear all ({currentFiles.length})
+                                      </button>
+                                    </div>
+                                  </div>
+                                ) : (
+                                  /* Drag and Drop Upload Area */
+                                  <div>
+                                    <label
+                                      htmlFor={`exec-file-upload-${key}`}
+                                      onDragOver={(e) => {
+                                        e.preventDefault();
+                                        setDragOverField(key);
+                                      }}
+                                      onDragLeave={() => setDragOverField(null)}
+                                      onDrop={(e) => {
+                                        e.preventDefault();
+                                        setDragOverField(null);
+                                        if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+                                          handleFilesSelect(key, e.dataTransfer.files, true);
+                                        }
+                                      }}
+                                      className={`flex flex-col items-center justify-center p-5 rounded-xl border border-dashed transition-all cursor-pointer ${
+                                        dragOverField === key
+                                          ? 'border-indigo-500 bg-indigo-500/10 scale-[1.01]'
+                                          : isMissing && touchedFields[key]
+                                          ? 'border-rose-500/80 bg-rose-950/20 ring-1 ring-rose-500/30'
+                                          : 'border-slate-700/80 hover:border-indigo-500/60 bg-slate-900/60 hover:bg-slate-900'
+                                      }`}
+                                    >
+                                      <input
+                                        id={`exec-file-upload-${key}`}
+                                        type="file"
+                                        multiple
+                                        accept={
+                                          (prop.title || key).toLowerCase().includes('image') ||
+                                          (prop.format || '').toLowerCase() === 'image'
+                                            ? 'image/*'
+                                            : 'image/*,.pdf,.doc,.docx,.txt,.csv'
+                                        }
+                                        onChange={(e) => {
+                                          if (e.target.files && e.target.files.length > 0) {
+                                            handleFilesSelect(key, e.target.files, true);
+                                          }
+                                        }}
+                                        className="hidden"
+                                      />
+                                      <div className="w-10 h-10 rounded-xl bg-indigo-500/10 border border-indigo-500/20 text-indigo-400 flex items-center justify-center mb-2 shadow-sm shadow-indigo-500/10">
+                                        {(prop.title || key).toLowerCase().includes('image') ? (
+                                          <ImageIcon className="w-5 h-5" />
+                                        ) : (
+                                          <UploadCloud className="w-5 h-5" />
+                                        )}
+                                      </div>
+                                      <p className="text-xs text-slate-200 font-medium">
+                                        <span className="text-indigo-400 hover:underline">
+                                          Click to upload
+                                        </span>{' '}
+                                        or drag and drop
+                                      </p>
+                                      <p className="text-[11px] text-slate-400 mt-0.5">
+                                        {(prop.title || key).toLowerCase().includes('image')
+                                          ? 'Select one or multiple images (PNG, JPG, WEBP, GIF)'
+                                          : 'Select one or multiple files (Images, PDFs, or documents)'}
+                                      </p>
+                                    </label>
+                                    <div className="flex justify-end mt-1">
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setManualPathModes((prev) => ({ ...prev, [key]: true }))
+                                        }
+                                        className="text-[10px] text-slate-500 hover:text-slate-300 transition-colors"
+                                      >
+                                        or enter file path / URL directly
+                                      </button>
+                                    </div>
+                                  </div>
+                                );
+                              })()}
+                            </div>
+                          ) : (
+                            <input
+                              type={prop.type === 'number' ? 'number' : 'text'}
+                              value={executeValues[key] !== undefined ? executeValues[key] : ''}
+                              onChange={(e) =>
+                                setExecuteValues((prev) => ({
+                                  ...prev,
+                                  [key]:
+                                    prop.type === 'number'
+                                      ? e.target.value === ''
+                                        ? ''
+                                        : Number(e.target.value)
+                                      : e.target.value,
+                                }))
+                              }
+                              onBlur={() =>
+                                setTouchedFields((prev) => ({ ...prev, [key]: true }))
+                              }
+                              placeholder={`Enter ${prop.title || key}...`}
+                              required={isRequired}
+                              className={`w-full px-3 py-2 rounded-xl text-xs transition-colors focus:outline-none ${
+                                isMissing && touchedFields[key]
+                                  ? 'bg-rose-950/20 border border-rose-500/80 text-white placeholder:text-rose-300/40 ring-1 ring-rose-500/30 focus:border-rose-500'
+                                  : 'bg-slate-900 border border-slate-700/80 text-slate-200 focus:border-indigo-500'
+                              }`}
+                            />
+                          )}
+
+                          {isMissing && touchedFields[key] && (
+                            <div className="flex items-center gap-1.5 mt-1 text-[11px] text-rose-400 font-medium">
+                              <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                              <span>This field is required to execute the tool.</span>
+                            </div>
+                          )}
+
+                          {prop.description && !(isMissing && touchedFields[key]) && (
+                            <p className="text-[11px] text-slate-400 mt-1">{prop.description}</p>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              {/* Optional Advanced Runtime JSON Payload Trigger */}
+              <div className="rounded-xl border border-slate-800 bg-slate-950/40 overflow-hidden">
+                <button
+                  type="button"
+                  onClick={() => setShowAdvancedPayload((prev) => !prev)}
+                  className="w-full flex items-center justify-between p-3 text-xs text-slate-400 hover:text-slate-200 transition-colors"
+                >
+                  <span className="flex items-center gap-1.5 font-medium">
+                    <FileCode className="w-3.5 h-3.5 text-indigo-400" />
+                    <span>Raw JSON Execution Payload (Advanced Override)</span>
+                  </span>
+                  {showAdvancedPayload ? (
+                    <ChevronUp className="w-4 h-4" />
+                  ) : (
+                    <ChevronDown className="w-4 h-4" />
+                  )}
+                </button>
+                {showAdvancedPayload && (
+                  <div className="p-3 pt-0 border-t border-slate-800/80 space-y-2">
+                    <p className="text-[11px] text-slate-400">
+                      Optionally provide extra runtime payload keys. These merge into LangGraph input state alongside the filled inputs.
+                    </p>
+                    <textarea
+                      rows={3}
+                      value={runtimePayload}
+                      onChange={(e) => setRuntimePayload(e.target.value)}
+                      placeholder='{ "custom_key": "custom_value" }'
+                      className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-xs font-mono text-slate-200 focus:outline-none focus:border-indigo-500 resize-none"
+                    />
+                  </div>
+                )}
               </div>
 
               {executionError && (
@@ -420,24 +1180,42 @@ export function ToolExecuteModal({
                 </div>
               )}
 
-              {/* Execute Submit Button */}
-              <button
-                type="submit"
-                disabled={isRunning}
-                className="w-full inline-flex items-center justify-center gap-2 py-3 px-4 rounded-xl bg-gradient-to-r from-indigo-600 to-purple-600 hover:from-indigo-500 hover:to-purple-500 disabled:opacity-50 text-white text-xs font-bold shadow-lg shadow-indigo-600/30 transition-all active:scale-[0.99]"
-              >
-                {isRunning ? (
-                  <>
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                    <span>Executing LangGraph Autonomous Workflow...</span>
-                  </>
-                ) : (
-                  <>
-                    <Play className="w-4 h-4 fill-current" />
-                    <span>Execute Tool with Selected Instance</span>
-                  </>
-                )}
-              </button>
+              {/* Step 2 Action Buttons */}
+              <div className="flex items-center gap-3 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setStep(1)}
+                  className="px-4 py-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold flex items-center gap-2 transition-colors shrink-0"
+                >
+                  <ArrowLeft className="w-4 h-4" />
+                  <span>Back</span>
+                </button>
+
+                <button
+                  type="submit"
+                  disabled={isRunning || !areAllRequiredFieldsFilled}
+                  className="flex-1 inline-flex items-center justify-center gap-2 py-3 px-4 rounded-xl bg-gradient-to-r from-indigo-600 to-purple-600 hover:from-indigo-500 hover:to-purple-500 disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-bold shadow-lg shadow-indigo-600/30 transition-all active:scale-[0.99]"
+                >
+                  {isRunning ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      <span>Executing Workflow...</span>
+                    </>
+                  ) : !areAllRequiredFieldsFilled ? (
+                    <>
+                      <AlertCircle className="w-4 h-4 text-amber-300" />
+                      <span>
+                        Fill Required Inputs to Execute ({missingRequiredKeys.length} Missing)
+                      </span>
+                    </>
+                  ) : (
+                    <>
+                      <Play className="w-4 h-4 fill-current" />
+                      <span>Execute Tool with Instance #{selectedIndex + 1}</span>
+                    </>
+                  )}
+                </button>
+              </div>
             </form>
           )}
 
@@ -533,18 +1311,43 @@ export function ToolExecuteModal({
                   {JSON.stringify(executionResponse.result || executionResponse, null, 2)}
                 </pre>
               </div>
+
+              <div className="flex justify-end pt-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setExecutionResponse(null);
+                    setExecutionError(null);
+                  }}
+                  className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-slate-200 transition-colors"
+                >
+                  Run Again with Different Inputs
+                </button>
+              </div>
             </motion.div>
           )}
         </div>
 
-        {/* Modal Footer */}
-        <div className="px-6 py-4 border-t border-slate-800 bg-slate-950/60 flex items-center justify-end shrink-0">
+        {/* Modal Footer (Step 1 Next Button or Step 2 Close) */}
+        <div className="px-6 py-4 border-t border-slate-800 bg-slate-950/60 flex items-center justify-between shrink-0">
           <button
             onClick={onClose}
-            className="px-4 py-2 rounded-xl text-xs font-medium text-slate-300 hover:text-white transition-colors"
+            className="px-4 py-2 rounded-xl text-xs font-medium text-slate-400 hover:text-white hover:bg-slate-800 transition-colors"
           >
             Close
           </button>
+
+          {step === 1 && deployments.length > 0 && (
+            <button
+              type="button"
+              onClick={handleProceedToStep2}
+              disabled={!selectedDeployment}
+              className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-bold shadow-lg shadow-indigo-600/25 transition-all active:scale-[0.99]"
+            >
+              <span>Next: Fill Inputs</span>
+              <ArrowRight className="w-4 h-4" />
+            </button>
+          )}
         </div>
       </motion.div>
     </div>

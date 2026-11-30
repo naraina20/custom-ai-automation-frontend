@@ -65,7 +65,7 @@ interface GoogleDrivePickerProps {
 export function GoogleDrivePicker({
   userId,
   userConfig,
-  viewMimeTypes = 'application/vnd.google-apps.spreadsheet',
+  viewMimeTypes = '',
   supportDrives = true,
   showUploadView = false,
   multiselect = false,
@@ -75,7 +75,7 @@ export function GoogleDrivePicker({
   onClearSelection,
   autoSaveToBackend = true,
   className = '',
-  buttonLabel = 'Select Spreadsheet from Google Drive',
+  buttonLabel = 'Select File from Google Drive',
 }: GoogleDrivePickerProps) {
   const [isClient, setIsClient] = useState(false);
   const [isLoadingConfig, setIsLoadingConfig] = useState(false);
@@ -184,14 +184,17 @@ export function GoogleDrivePicker({
 
     // Guard: Disallow folders
     if (chosenDoc.mimeType === 'application/vnd.google-apps.folder' || chosenDoc.type === 'folder') {
-      setErrorMessage('Folders cannot be selected. Please choose a Google Spreadsheet.');
+      setErrorMessage('Folders cannot be selected. Please choose a file from Google Drive.');
       return;
     }
 
-    // Guard: Strictly ensure it is a spreadsheet
-    if (!chosenDoc.mimeType.includes('spreadsheet')) {
-      setErrorMessage('Only Google Spreadsheets can be selected.');
-      return;
+    // Optional check: if viewMimeTypes is explicitly defined and doesn't match
+    if (viewMimeTypes && viewMimeTypes.trim() !== '') {
+      const allowed = viewMimeTypes.split(',').map((m) => m.trim()).filter(Boolean);
+      if (allowed.length > 0 && !allowed.some((m) => chosenDoc.mimeType.includes(m) || m.includes(chosenDoc.mimeType))) {
+        setErrorMessage(`Please select an allowed file type (${viewMimeTypes}).`);
+        return;
+      }
     }
 
     setInternalSelectedFile(chosenDoc);
@@ -238,15 +241,21 @@ export function GoogleDrivePicker({
     }
   };
 
-  // Icon helper
+  // Icon helper using public Google icons
   const getFileIcon = (mime: string) => {
     if (mime.includes('spreadsheet')) {
-      return <FileSpreadsheet className="w-5 h-5 text-emerald-400" />;
+      return (
+        <img
+          src="/google/Google_Sheets_Logo_512px.png"
+          alt="Google Sheets"
+          className="w-5 h-5 object-contain shrink-0"
+        />
+      );
     }
     if (mime.includes('document')) {
-      return <FileText className="w-5 h-5 text-sky-400" />;
+      return <FileText className="w-5 h-5 text-sky-400 shrink-0" />;
     }
-    return <File className="w-5 h-5 text-indigo-400" />;
+    return <FolderOpen className="w-5 h-5 text-indigo-400 shrink-0" />;
   };
 
   const effectiveDeveloperKey =
@@ -448,19 +457,17 @@ export function GoogleDrivePicker({
             setIsPickerActive(false);
           }}
         >
-          {/* Primary View: Personal Google Spreadsheets with folder navigation (folder selection blocked) */}
+          {/* Primary View: Personal Google Drive files with folder navigation (folder selection blocked) */}
           <DrivePickerDocsView
-            view-id="SPREADSHEETS"
-            mime-types="application/vnd.google-apps.spreadsheet"
+            {...(viewMimeTypes ? { 'mime-types': viewMimeTypes } : {})}
             include-folders="true"
             select-folder-enabled="false"
           />
 
-          {/* Secondary View: Shared Drives Google Spreadsheets with folder navigation (folder selection blocked) */}
+          {/* Secondary View: Shared Drives files with folder navigation (folder selection blocked) */}
           <DrivePickerDocsView
-            view-id="SPREADSHEETS"
             enable-drives="true"
-            mime-types="application/vnd.google-apps.spreadsheet"
+            {...(viewMimeTypes ? { 'mime-types': viewMimeTypes } : {})}
             include-folders="true"
             select-folder-enabled="false"
           />

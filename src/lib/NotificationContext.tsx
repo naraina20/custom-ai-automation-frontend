@@ -32,7 +32,7 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
   // Load cached notifications from localStorage on mount
   useEffect(() => {
     try {
-      const stored = localStorage.getItem(`nexus_notifications_${currentUserId}`);
+      const stored = localStorage.getItem(`customaitools_notifications_${currentUserId}`);
       if (stored) {
         setNotifications(JSON.parse(stored));
       }
@@ -45,7 +45,7 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
   const saveNotifications = (items: AppNotification[]) => {
     setNotifications(items);
     try {
-      localStorage.setItem(`nexus_notifications_${currentUserId}`, JSON.stringify(items.slice(0, 50)));
+      localStorage.setItem(`customaitools_notifications_${currentUserId}`, JSON.stringify(items.slice(0, 50)));
     } catch (e) {
       // ignore storage errors
     }
@@ -115,7 +115,7 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
             }
             const nextList = [newNotif, ...prev].slice(0, 50);
             try {
-              localStorage.setItem(`nexus_notifications_${currentUserId}`, JSON.stringify(nextList));
+              localStorage.setItem(`customaitools_notifications_${currentUserId}`, JSON.stringify(nextList));
             } catch (err) {}
             // Trigger toast popup with custom buttons via toast library
             if (newNotif.type === 'HITL_REQUEST') {

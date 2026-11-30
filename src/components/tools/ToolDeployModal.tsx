@@ -21,6 +21,12 @@ import {
   PlusCircle,
   KeyRound,
   GitBranch,
+  UploadCloud,
+  FileText,
+  Image as ImageIcon,
+  Trash2,
+  Paperclip,
+  HardDrive,
 } from 'lucide-react';
 
 interface ToolDeployModalProps {
@@ -43,6 +49,53 @@ function normalizeGoogleProduct(raw: string): string | null {
   return s;
 }
 
+function isDriveFileTypeOrProduct(raw: string): boolean {
+  const s = (raw || '').toLowerCase().trim();
+  return (
+    s === 'drive_picker' ||
+    s === 'drive.file' ||
+    s.includes('picker') ||
+    s.includes('drive') ||
+    s.includes('sheet') ||
+    s.includes('spreadsheet') ||
+    s.includes('doc') ||
+    s.includes('document') ||
+    s.includes('slide') ||
+    s.includes('presentation') ||
+    s.includes('form') ||
+    s.includes('file')
+  );
+}
+
+function isGmailProduct(raw: string): boolean {
+  const s = (raw || '').toLowerCase().trim();
+  return s.includes('gmail') || s.includes('email') || s.includes('mail');
+}
+
+function formatFileSize(bytes: number): string {
+  if (!bytes || bytes === 0) return '0 B';
+  const k = 1024;
+  const sizes = ['B', 'KB', 'MB', 'GB'];
+  const i = Math.floor(Math.log(bytes) / Math.log(k));
+  return `${parseFloat((bytes / Math.pow(k, i)).toFixed(1))} ${sizes[i]}`;
+}
+
+function isFileProperty(key: string, prop: any): boolean {
+  const type = (prop?.type || '').toLowerCase();
+  const format = (prop?.format || '').toLowerCase();
+  const title = (prop?.title || '').toLowerCase();
+  const keyLower = key.toLowerCase();
+
+  return (
+    type === 'file' ||
+    type === 'image' ||
+    format === 'file' ||
+    format === 'image' ||
+    format === 'document' ||
+    (type === 'string' && (format === 'file' || keyLower.includes('file') || keyLower.includes('image') || title.includes('file') || title.includes('image')))
+  );
+}
+
 export function ToolDeployModal({ tool, isOpen, onClose, onDeploySuccess }: ToolDeployModalProps) {
   const { user } = useUser();
   const currentUserId = user?.id || 'guest_user';
@@ -50,6 +103,9 @@ export function ToolDeployModal({ tool, isOpen, onClose, onDeploySuccess }: Tool
   // Config data fields generated from tool schema
   const [configValues, setConfigValues] = useState<Record<string, any>>({});
   const [touchedFields, setTouchedFields] = useState<Record<string, boolean>>({});
+  const [fileFieldInfos, setFileFieldInfos] = useState<Record<string, Array<{ name: string; size: number; type: string; previewUrl?: string; data?: string }>>>({});
+  const [dragOverField, setDragOverField] = useState<string | null>(null);
+  const [manualPathModes, setManualPathModes] = useState<Record<string, boolean>>({});
 
   // Unified Google Auth & Permissions State (defaulting to company_email)
   const [emailChannel, setEmailChannel] = useState<GmailAuthMode>('company_email');
@@ -65,6 +121,96 @@ export function ToolDeployModal({ tool, isOpen, onClose, onDeploySuccess }: Tool
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
 
+  // Multiple files selection helper
+  const handleFilesSelect = useCallback((key: string, files: FileList | File[] | null, append = true) => {
+    if (!files || files.length === 0) {
+      setConfigValues((prev) => {
+        const copy = { ...prev };
+        delete copy[key];
+        return copy;
+      });
+      setFileFieldInfos((prev) => {
+        const copy = { ...prev };
+        delete copy[key];
+        return copy;
+      });
+      setTouchedFields((prev) => ({ ...prev, [key]: true }));
+      return;
+    }
+
+    const fileList = Array.from(files);
+    const readPromises = fileList.map((file) => {
+      return new Promise<{ name: string; size: number; type: string; previewUrl?: string; data: string }>((resolve) => {
+        const reader = new FileReader();
+        reader.onload = () => {
+          const dataUrl = reader.result as string;
+          resolve({
+            name: file.name,
+            type: file.type || 'application/octet-stream',
+            size: file.size,
+            previewUrl: file.type.startsWith('image/') ? dataUrl : undefined,
+            data: dataUrl,
+          });
+        };
+        reader.readAsDataURL(file);
+      });
+    });
+
+    Promise.all(readPromises).then((newItems) => {
+      setFileFieldInfos((prev) => {
+        const existing = append ? (prev[key] || []) : [];
+        return { ...prev, [key]: [...existing, ...newItems] };
+      });
+
+      setConfigValues((prev) => {
+        const existing = append && Array.isArray(prev[key])
+          ? prev[key]
+          : prev[key] && typeof prev[key] === 'object' && prev[key].data
+          ? [prev[key]]
+          : [];
+        const combined = [...existing, ...newItems];
+        return {
+          ...prev,
+          [key]: combined.length === 1 ? combined[0] : combined,
+        };
+      });
+
+      setTouchedFields((prev) => ({ ...prev, [key]: true }));
+    });
+  }, []);
+
+  // Individual file removal helper
+  const handleRemoveFileItem = useCallback((key: string, index: number) => {
+    setFileFieldInfos((prev) => {
+      const existing = prev[key] || [];
+      const updated = existing.filter((_, idx) => idx !== index);
+      if (updated.length === 0) {
+        const copy = { ...prev };
+        delete copy[key];
+        return copy;
+      }
+      return { ...prev, [key]: updated };
+    });
+
+    setConfigValues((prev) => {
+      const existing = Array.isArray(prev[key])
+        ? prev[key]
+        : prev[key] && typeof prev[key] === 'object' && prev[key].data
+        ? [prev[key]]
+        : [];
+      const updated = existing.filter((_: any, idx: number) => idx !== index);
+      if (updated.length === 0) {
+        const copy = { ...prev };
+        delete copy[key];
+        return copy;
+      }
+      return {
+        ...prev,
+        [key]: updated.length === 1 ? updated[0] : updated,
+      };
+    });
+  }, []);
+
   // Initialize form values from tool schema when modal opens
   useEffect(() => {
     if (tool && tool.form_schema?.properties) {
@@ -74,6 +220,9 @@ export function ToolDeployModal({ tool, isOpen, onClose, onDeploySuccess }: Tool
       });
       setConfigValues(initial);
       setTouchedFields({});
+      setFileFieldInfos({});
+      setDragOverField(null);
+      setManualPathModes({});
       setDeployment(null);
       setError(null);
       setEmailChannel('company_email');
@@ -92,33 +241,40 @@ export function ToolDeployModal({ tool, isOpen, onClose, onDeploySuccess }: Tool
       : [];
 
   const titleDescScan = `${tool?.title || ''} ${tool?.description || ''} ${tool?.specification_summary || ''}`.toLowerCase();
-  const toolFinalProductsSet = new Set<string>();
-  toolDetected.forEach((p: string) => {
-    const norm = normalizeGoogleProduct(p);
-    if (norm) toolFinalProductsSet.add(norm);
-  });
+  
+  // Check for any file-type properties in tool schema
+  const hasSchemaFileProperty = Object.entries(tool?.form_schema?.properties || {}).some(([k, p]) => isFileProperty(k, p));
 
-  if (titleDescScan.includes('sheet')) toolFinalProductsSet.add('sheets');
-  if (titleDescScan.includes('drive')) toolFinalProductsSet.add('drive');
-  if (titleDescScan.includes('doc')) toolFinalProductsSet.add('docs');
-  if (titleDescScan.includes('meet')) toolFinalProductsSet.add('meet');
-  if (titleDescScan.includes('calendar')) toolFinalProductsSet.add('calendar');
-  if (titleDescScan.includes('forms') || titleDescScan.includes('form')) toolFinalProductsSet.add('forms');
-  if (titleDescScan.includes('gmail') || titleDescScan.includes('email') || titleDescScan.includes('mail')) {
-    toolFinalProductsSet.add('gmail');
-  }
+  const hasDriveProducts = toolDetected.some((p: string) => isDriveFileTypeOrProduct(p)) ||
+    titleDescScan.includes('sheet') ||
+    titleDescScan.includes('spreadsheet') ||
+    titleDescScan.includes('drive') ||
+    titleDescScan.includes('doc') ||
+    titleDescScan.includes('document') ||
+    titleDescScan.includes('slide') ||
+    titleDescScan.includes('presentation') ||
+    titleDescScan.includes('form') ||
+    hasSchemaFileProperty;
 
-  const finalProducts = Array.from(toolFinalProductsSet);
-  const fileProducts = finalProducts.filter((p) => ['sheets', 'drive', 'docs'].includes(p));
-  const hasFileProducts = fileProducts.length > 0;
-  const hasGmail = finalProducts.includes('gmail') || titleDescScan.includes('email') || titleDescScan.includes('mail');
+  const hasGmail = toolDetected.some((p: string) => isGmailProduct(p)) ||
+    titleDescScan.includes('gmail') ||
+    titleDescScan.includes('email') ||
+    titleDescScan.includes('mail');
 
-  // Auto-enable drive picker if tool detects spreadsheets or drive
+  // Universal permissions list: only Google Drive Picker for all drive file types & drive product, and Gmail for gmail
+  const displayGoogleProducts = useMemo(() => {
+    const list: string[] = [];
+    if (hasDriveProducts) list.push('drive_picker');
+    if (hasGmail) list.push('gmail');
+    return list;
+  }, [hasDriveProducts, hasGmail]);
+
+  // Auto-enable drive picker if tool detects drive file types or product
   useEffect(() => {
-    if (isOpen && hasFileProducts) {
+    if (isOpen && hasDriveProducts) {
       setDrivePickerEnabled(true);
     }
-  }, [isOpen, hasFileProducts]);
+  }, [isOpen, hasDriveProducts]);
 
   // Required Field Validation
   const properties = tool?.form_schema?.properties || {};
@@ -137,18 +293,6 @@ export function ToolDeployModal({ tool, isOpen, onClose, onDeploySuccess }: Tool
 
   const handleDeploy = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!areAllRequiredFieldsFilled) {
-      // Mark all required fields as touched
-      const touched: Record<string, boolean> = {};
-      requiredKeys.forEach((k) => {
-        touched[k] = true;
-      });
-      setTouchedFields(touched);
-      appToast.warning('Missing Required Fields', {
-        description: 'Please fill in all highlighted required configuration fields.',
-      });
-      return;
-    }
 
     if (!isAuthValid) {
       appToast.warning('Verification Needed', {
@@ -165,7 +309,8 @@ export function ToolDeployModal({ tool, isOpen, onClose, onDeploySuccess }: Tool
         ? appEmail.trim()
         : (user?.primaryEmailAddress?.emailAddress || '');
 
-      const mappedEmailService = emailChannel === 'oauth'
+      const isGmailActive = emailChannel === 'oauth';
+      const mappedEmailService = isGmailActive
         ? 'gmail'
         : emailChannel === 'app_password'
         ? 'google_app_password'
@@ -173,20 +318,23 @@ export function ToolDeployModal({ tool, isOpen, onClose, onDeploySuccess }: Tool
         ? 'company_email'
         : (hasGmail ? 'platform_default' : 'none');
 
+      const isDriveActive = drivePickerEnabled;
+      const mappedFileChoice = isDriveActive ? 'granular_picker' : 'none';
+
       const configData: Record<string, any> = {
         ...configValues,
         email_service: mappedEmailService,
         email_channel_choice: emailChannel,
-        file_access_choice: drivePickerEnabled ? 'granular_picker' : 'none',
-        file_products: fileProducts,
+        file_access_choice: mappedFileChoice,
+        file_products: isDriveActive && hasDriveProducts ? ['drive_picker'] : [],
         user_email: effectiveEmail,
         personal_email: effectiveEmail,
         gmail_app_email: appEmail.trim(),
         gmail_app_password: appPassword.trim(),
-        google_file_id: pickedGoogleFile?.id,
-        google_file_name: pickedGoogleFile?.name,
-        google_file_mime: pickedGoogleFile?.mimeType,
-        google_file_url: pickedGoogleFile?.url,
+        google_file_id: isDriveActive ? pickedGoogleFile?.id : undefined,
+        google_file_name: isDriveActive ? pickedGoogleFile?.name : undefined,
+        google_file_mime: isDriveActive ? pickedGoogleFile?.mimeType : undefined,
+        google_file_url: isDriveActive ? pickedGoogleFile?.url : undefined,
       };
 
       const res = await apiClient.deployTool({
@@ -244,7 +392,7 @@ export function ToolDeployModal({ tool, isOpen, onClose, onDeploySuccess }: Tool
     onClose();
   };
 
-  const isSubmitDisabled = isDeploying || !areAllRequiredFieldsFilled || !isAuthValid;
+  const isSubmitDisabled = isDeploying || !isAuthValid;
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-md overflow-y-auto">
@@ -282,14 +430,40 @@ export function ToolDeployModal({ tool, isOpen, onClose, onDeploySuccess }: Tool
           {!deployment ? (
             <form onSubmit={handleDeploy} className="space-y-6">
               {/* Tool summary card */}
-              <div className="p-3.5 rounded-xl bg-slate-950/70 border border-slate-800 text-xs">
-                <span className="text-[10px] font-mono text-indigo-400 uppercase tracking-wider block mb-1">
-                  Target AI Tool
-                </span>
-                <p className="font-semibold text-slate-100">{tool.title}</p>
-                <p className="text-slate-400 text-[11px] mt-0.5 line-clamp-2">
-                  {tool.description}
-                </p>
+              <div className="p-3.5 rounded-xl bg-slate-950/70 border border-slate-800 text-xs space-y-2.5">
+                <div>
+                  <span className="text-[10px] font-mono text-indigo-400 uppercase tracking-wider block mb-1">
+                    Target AI Tool
+                  </span>
+                  <p className="font-semibold text-slate-100">{tool.title}</p>
+                  <p className="text-slate-400 text-[11px] mt-0.5 leading-relaxed whitespace-pre-wrap">
+                    {tool.description}
+                  </p>
+                </div>
+
+                {tool.tasks && (
+                  <div className="pt-2 border-t border-slate-800/80">
+                    <span className="text-[10px] font-mono text-emerald-400 uppercase tracking-wider block mb-1.5 font-semibold">
+                      Execution Tasks
+                    </span>
+                    <div className="space-y-1">
+                      {tool.tasks
+                        .split('\n')
+                        .map((line: string) => line.trim())
+                        .filter(Boolean)
+                        .map((task: string, idx: number) => (
+                          <div key={idx} className="flex items-start gap-2 text-xs text-slate-300">
+                            <span className="w-3.5 h-3.5 rounded-full bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 flex items-center justify-center text-[9px] font-mono shrink-0 mt-0.5">
+                              {idx + 1}
+                            </span>
+                            <span className="leading-relaxed text-slate-200">
+                              {task.replace(/^[-*•]\s*/, '').replace(/^\d+[\.\)]\s*/, '').trim()}
+                            </span>
+                          </div>
+                        ))}
+                    </div>
+                  </div>
+                )}
               </div>
 
               {/* Inbound Webhook Endpoint Preview */}
@@ -342,7 +516,7 @@ export function ToolDeployModal({ tool, isOpen, onClose, onDeploySuccess }: Tool
                     </h4>
                     {requiredKeys.length > 0 && (
                       <span className="text-[10px] text-slate-400 font-mono">
-                        {requiredKeys.length - missingRequiredKeys.length}/{requiredKeys.length} required filled
+                        Optional for deployment • Required at execution
                       </span>
                     )}
                   </div>
@@ -351,7 +525,12 @@ export function ToolDeployModal({ tool, isOpen, onClose, onDeploySuccess }: Tool
                     {Object.entries(properties).map(([key, prop]) => {
                       const isRequired = requiredKeys.includes(key);
                       const val = configValues[key];
-                      const isFilled = val !== undefined && val !== null && String(val).trim() !== '';
+                      const isFilled =
+                        val !== undefined &&
+                        val !== null &&
+                        (typeof val === 'object'
+                          ? Boolean(val.data || val.name || val.file_path || Object.keys(val).length > 0)
+                          : String(val).trim() !== '');
                       const isMissing = isRequired && !isFilled;
 
                       return (
@@ -359,17 +538,17 @@ export function ToolDeployModal({ tool, isOpen, onClose, onDeploySuccess }: Tool
                           <div className="flex items-center justify-between mb-1">
                             <label className="text-xs font-semibold text-slate-300 flex items-center gap-1">
                               <span>{prop.title || key}</span>
-                              {isRequired && <span className="text-rose-400 font-bold">*</span>}
+                              {isRequired && <span className="text-indigo-400 font-bold">*</span>}
                             </label>
                             {isRequired && (
                               <span
                                 className={`text-[10px] font-mono px-2 py-0.5 rounded-full border transition-colors ${
                                   isFilled
                                     ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/25'
-                                    : 'bg-rose-500/15 text-rose-300 border-rose-500/30'
+                                    : 'bg-indigo-500/15 text-indigo-300 border-indigo-500/30'
                                 }`}
                               >
-                                {isFilled ? 'Filled ✓' : 'Required'}
+                                {isFilled ? 'Filled ✓' : 'Required at Execution'}
                               </span>
                             )}
                           </div>
@@ -389,6 +568,202 @@ export function ToolDeployModal({ tool, isOpen, onClose, onDeploySuccess }: Tool
                               />
                               <span className="text-xs text-slate-300">Enable</span>
                             </label>
+                          ) : isFileProperty(key, prop) ? (
+                            <div className="space-y-2 mt-1">
+                              {manualPathModes[key] ? (
+                                <div className="space-y-1.5">
+                                  <div className="flex items-center justify-between">
+                                    <span className="text-[11px] text-slate-400">File path or URL:</span>
+                                    <button
+                                      type="button"
+                                      onClick={() => setManualPathModes((prev) => ({ ...prev, [key]: false }))}
+                                      className="text-[11px] text-indigo-400 hover:text-indigo-300 font-medium underline"
+                                    >
+                                      Switch to File Upload
+                                    </button>
+                                  </div>
+                                  <input
+                                    type="text"
+                                    value={
+                                      typeof configValues[key] === 'string'
+                                        ? configValues[key]
+                                        : configValues[key]?.name || configValues[key]?.data || ''
+                                    }
+                                    onChange={(e) =>
+                                      setConfigValues((prev) => ({
+                                        ...prev,
+                                        [key]: e.target.value,
+                                      }))
+                                    }
+                                    onBlur={() => setTouchedFields((prev) => ({ ...prev, [key]: true }))}
+                                    placeholder={`Enter ${prop.title || key} path or URL...`}
+                                    className={`w-full px-3 py-2 rounded-xl text-xs transition-colors focus:outline-none ${
+                                      isMissing
+                                        ? 'bg-rose-950/20 border border-rose-500/80 text-white placeholder:text-rose-300/40 ring-1 ring-rose-500/30 focus:border-rose-500'
+                                        : 'bg-slate-900 border border-slate-700/80 text-slate-200 focus:border-indigo-500'
+                                    }`}
+                                  />
+                                </div>
+                              ) : (() => {
+                                const rawVal = configValues[key];
+                                const currentFiles = (fileFieldInfos[key] && fileFieldInfos[key].length > 0)
+                                  ? fileFieldInfos[key]
+                                  : Array.isArray(rawVal) && rawVal.length > 0
+                                  ? rawVal.map((v: any) => ({
+                                      name: v?.name || 'Attached file',
+                                      size: v?.size || 0,
+                                      type: v?.type || '',
+                                      previewUrl: typeof v?.data === 'string' && v.data.startsWith('data:image') ? v.data : undefined,
+                                      data: typeof v?.data === 'string' ? v.data : '',
+                                    }))
+                                  : rawVal && typeof rawVal === 'object' && (rawVal.data || rawVal.name)
+                                  ? [{
+                                      name: rawVal.name || 'Attached file',
+                                      size: rawVal.size || 0,
+                                      type: rawVal.type || '',
+                                      previewUrl: typeof rawVal.data === 'string' && rawVal.data.startsWith('data:image') ? rawVal.data : undefined,
+                                      data: typeof rawVal.data === 'string' ? rawVal.data : '',
+                                    }]
+                                  : [];
+
+                                return currentFiles.length > 0 ? (
+                                  /* File Attached Preview Card List */
+                                  <div className="space-y-2">
+                                    <div className="space-y-1.5 max-h-56 overflow-y-auto pr-1">
+                                      {currentFiles.map((fileItem, fIdx) => (
+                                        <div
+                                          key={`${fileItem.name}-${fIdx}`}
+                                          className="flex items-center justify-between p-2.5 rounded-xl bg-slate-900 border border-slate-700/80 gap-3 hover:border-slate-600 transition-colors"
+                                        >
+                                          <div className="flex items-center gap-3 min-w-0">
+                                            {fileItem.previewUrl ? (
+                                              <img
+                                                src={fileItem.previewUrl}
+                                                alt={fileItem.name}
+                                                className="w-10 h-10 rounded-lg object-cover border border-slate-700 shrink-0 bg-slate-950"
+                                              />
+                                            ) : (
+                                              <div className="w-10 h-10 rounded-lg bg-indigo-500/10 border border-indigo-500/20 text-indigo-400 flex items-center justify-center shrink-0">
+                                                <FileText className="w-5 h-5" />
+                                              </div>
+                                            )}
+                                            <div className="min-w-0">
+                                              <p className="text-xs font-semibold text-slate-100 truncate max-w-[220px] sm:max-w-xs" title={fileItem.name}>
+                                                {fileItem.name}
+                                              </p>
+                                              <div className="flex items-center gap-2 mt-0.5">
+                                                <span className="text-[10px] text-slate-400">
+                                                  {fileItem.size ? formatFileSize(fileItem.size) : 'Ready'}
+                                                </span>
+                                                <span className="text-[10px] text-emerald-400 font-medium">✓ Ready to process</span>
+                                              </div>
+                                            </div>
+                                          </div>
+                                          <div className="flex items-center gap-1.5 shrink-0">
+                                            <button
+                                              type="button"
+                                              onClick={() => handleRemoveFileItem(key, fIdx)}
+                                              className="p-1.5 rounded-lg text-slate-400 hover:text-rose-400 hover:bg-rose-500/10 transition-colors"
+                                              title="Remove file"
+                                            >
+                                              <Trash2 className="w-4 h-4" />
+                                            </button>
+                                          </div>
+                                        </div>
+                                      ))}
+                                    </div>
+
+                                    <div className="flex items-center justify-between pt-1">
+                                      <label className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-800/80 hover:bg-slate-800 border border-slate-700/60 text-indigo-400 hover:text-indigo-300 text-xs font-medium cursor-pointer transition-colors">
+                                        <UploadCloud className="w-3.5 h-3.5" />
+                                        <span>+ Add more files</span>
+                                        <input
+                                          type="file"
+                                          multiple
+                                          accept={(prop.title || key).toLowerCase().includes('image') || (prop.format || '').toLowerCase() === 'image' ? 'image/*' : 'image/*,.pdf,.doc,.docx,.txt,.csv'}
+                                          onChange={(e) => {
+                                            if (e.target.files && e.target.files.length > 0) {
+                                              handleFilesSelect(key, e.target.files, true);
+                                            }
+                                          }}
+                                          className="hidden"
+                                        />
+                                      </label>
+                                      <button
+                                        type="button"
+                                        onClick={() => handleFilesSelect(key, null)}
+                                        className="text-xs text-rose-400 hover:text-rose-300 transition-colors"
+                                      >
+                                        Clear all ({currentFiles.length})
+                                      </button>
+                                    </div>
+                                  </div>
+                                ) : (
+                                  /* Drag and Drop Upload Area */
+                                  <div>
+                                    <label
+                                      htmlFor={`file-upload-${key}`}
+                                      onDragOver={(e) => {
+                                        e.preventDefault();
+                                        setDragOverField(key);
+                                      }}
+                                      onDragLeave={() => setDragOverField(null)}
+                                      onDrop={(e) => {
+                                        e.preventDefault();
+                                        setDragOverField(null);
+                                        if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+                                          handleFilesSelect(key, e.dataTransfer.files, true);
+                                        }
+                                      }}
+                                      className={`flex flex-col items-center justify-center p-5 rounded-xl border border-dashed transition-all cursor-pointer ${
+                                        dragOverField === key
+                                          ? 'border-indigo-500 bg-indigo-500/10 scale-[1.01]'
+                                          : isMissing
+                                          ? 'border-rose-500/80 bg-rose-950/20 ring-1 ring-rose-500/30'
+                                          : 'border-slate-700/80 hover:border-indigo-500/60 bg-slate-900/60 hover:bg-slate-900'
+                                      }`}
+                                    >
+                                      <input
+                                        id={`file-upload-${key}`}
+                                        type="file"
+                                        multiple
+                                        accept={(prop.title || key).toLowerCase().includes('image') || (prop.format || '').toLowerCase() === 'image' ? 'image/*' : 'image/*,.pdf,.doc,.docx,.txt,.csv'}
+                                        onChange={(e) => {
+                                          if (e.target.files && e.target.files.length > 0) {
+                                            handleFilesSelect(key, e.target.files, true);
+                                          }
+                                        }}
+                                        className="hidden"
+                                      />
+                                      <div className="w-10 h-10 rounded-xl bg-indigo-500/10 border border-indigo-500/20 text-indigo-400 flex items-center justify-center mb-2 shadow-sm shadow-indigo-500/10">
+                                        {(prop.title || key).toLowerCase().includes('image') ? (
+                                          <ImageIcon className="w-5 h-5" />
+                                        ) : (
+                                          <UploadCloud className="w-5 h-5" />
+                                        )}
+                                      </div>
+                                      <p className="text-xs text-slate-200 font-medium">
+                                        <span className="text-indigo-400 hover:underline">Click to upload</span> or drag and drop
+                                      </p>
+                                      <p className="text-[11px] text-slate-400 mt-0.5">
+                                        {(prop.title || key).toLowerCase().includes('image')
+                                          ? 'Select one or multiple images (PNG, JPG, WEBP, GIF)'
+                                          : 'Select one or multiple files (Images, PDFs, or documents)'}
+                                      </p>
+                                    </label>
+                                    <div className="flex justify-end mt-1">
+                                      <button
+                                        type="button"
+                                        onClick={() => setManualPathModes((prev) => ({ ...prev, [key]: true }))}
+                                        className="text-[10px] text-slate-500 hover:text-slate-300 transition-colors"
+                                      >
+                                        or enter file path / URL directly
+                                      </button>
+                                    </div>
+                                  </div>
+                                );
+                              })()}
+                            </div>
                           ) : (
                             <input
                               type={prop.type === 'number' ? 'number' : 'text'}
@@ -411,9 +786,9 @@ export function ToolDeployModal({ tool, isOpen, onClose, onDeploySuccess }: Tool
                           )}
 
                           {isMissing && (
-                            <div className="flex items-center gap-1.5 mt-1 text-[11px] text-rose-400 font-medium">
+                            <div className="flex items-center gap-1.5 mt-1 text-[11px] text-indigo-400 font-medium">
                               <AlertCircle className="w-3.5 h-3.5 shrink-0" />
-                              <span>This field is required. Submit will remain disabled until filled.</span>
+                              <span>Required when executing the tool. You can configure it now or fill it during execution.</span>
                             </div>
                           )}
 
@@ -431,7 +806,7 @@ export function ToolDeployModal({ tool, isOpen, onClose, onDeploySuccess }: Tool
               <div className="p-4 rounded-xl bg-slate-950/70 border border-slate-800 space-y-4">
                 <GoogleAuthIntegrationSection
                   userId={currentUserId}
-                  products={finalProducts}
+                  products={displayGoogleProducts}
                   emailChoice={emailChannel}
                   setEmailChoice={setEmailChannel}
                   appEmail={appEmail}
@@ -443,7 +818,7 @@ export function ToolDeployModal({ tool, isOpen, onClose, onDeploySuccess }: Tool
                   pickedGoogleFile={pickedGoogleFile}
                   setPickedGoogleFile={setPickedGoogleFile}
                   showGmailSection={hasGmail}
-                  showDriveSection={hasFileProducts}
+                  showDriveSection={hasDriveProducts}
                   onAuthValidityChange={(valid) => setIsAuthValid(valid)}
                 />
               </div>
@@ -496,7 +871,7 @@ export function ToolDeployModal({ tool, isOpen, onClose, onDeploySuccess }: Tool
                 </div>
               )}
 
-              {/* Submit Button with Disabled State and Visual Indicators */}
+              {/* Submit Button */}
               <button
                 type="submit"
                 disabled={isSubmitDisabled}
@@ -506,11 +881,6 @@ export function ToolDeployModal({ tool, isOpen, onClose, onDeploySuccess }: Tool
                   <>
                     <Loader2 className="w-4 h-4 animate-spin" />
                     <span>Provisioning Instance...</span>
-                  </>
-                ) : !areAllRequiredFieldsFilled ? (
-                  <>
-                    <AlertCircle className="w-4 h-4 text-amber-300" />
-                    <span>Fill Required Configuration Fields to Deploy ({missingRequiredKeys.length} Remaining)</span>
                   </>
                 ) : !isAuthValid ? (
                   <>
@@ -569,10 +939,28 @@ export function ToolDeployModal({ tool, isOpen, onClose, onDeploySuccess }: Tool
                 <span className="text-[10px] font-mono text-slate-400 uppercase tracking-wider block mb-1">
                   Active Deployment Configuration
                 </span>
-                <div className="flex justify-between">
+                <div className="flex justify-between items-center">
                   <span className="text-slate-400">Email Dispatch:</span>
-                  <span className="text-slate-200 capitalize">{emailChannel.replace('_', ' ')}</span>
+                  <span className="text-slate-200 capitalize flex items-center gap-1.5">
+                    {(emailChannel === 'oauth' || emailChannel === 'app_password') && (
+                      <img
+                        src="/google/Gmail_Logo_512px.webp"
+                        alt="Gmail"
+                        className="w-3.5 h-3.5 object-contain shrink-0"
+                      />
+                    )}
+                    <span>{emailChannel.replace('_', ' ')}</span>
+                  </span>
                 </div>
+                {drivePickerEnabled && pickedGoogleFile && (
+                  <div className="flex justify-between items-center">
+                    <span className="text-slate-400">Connected Drive File:</span>
+                    <span className="text-emerald-300 flex items-center gap-1.5 truncate max-w-[200px]">
+                      <HardDrive className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                      <span className="truncate">{pickedGoogleFile.name}</span>
+                    </span>
+                  </div>
+                )}
                 <div className="flex justify-between">
                   <span className="text-slate-400">Human-In-The-Loop:</span>
                   <span className={`font-semibold ${deployment.requires_hitl ? 'text-amber-300' : 'text-slate-300'}`}>
