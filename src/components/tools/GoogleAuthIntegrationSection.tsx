@@ -82,6 +82,7 @@ export interface GoogleAuthIntegrationSectionProps {
   showDriveSection?: boolean;
 
   onAuthValidityChange?: (isValid: boolean) => void;
+  preserveInitialChoices?: boolean;
   className?: string;
 }
 
@@ -108,6 +109,7 @@ export function GoogleAuthIntegrationSection({
   showGmailSection = true,
   showDriveSection = true,
   onAuthValidityChange,
+  preserveInitialChoices = false,
   className = '',
 }: GoogleAuthIntegrationSectionProps) {
   const { clientId } = useGoogleOAuth();
@@ -148,10 +150,10 @@ export function GoogleAuthIntegrationSection({
       const isGmailGranted = isProductGranted('gmail', productsList, scopes);
       const isDriveGranted = isProductGranted('drive_picker', productsList, scopes);
 
-      if (isGmailGranted && !userTouchedEmailToggleRef.current && setEmailChoice) {
+      if (isGmailGranted && !userTouchedEmailToggleRef.current && setEmailChoice && !preserveInitialChoices) {
         setEmailChoice('oauth');
       }
-      if (isDriveGranted && !userTouchedDriveToggleRef.current && setDrivePickerEnabled) {
+      if (isDriveGranted && !userTouchedDriveToggleRef.current && setDrivePickerEnabled && !preserveInitialChoices) {
         setDrivePickerEnabled(true);
       }
     } catch (err: any) {
@@ -159,7 +161,7 @@ export function GoogleAuthIntegrationSection({
     } finally {
       setIsChecking(false);
     }
-  }, [userId, setEmailChoice, setDrivePickerEnabled]);
+  }, [userId, setEmailChoice, setDrivePickerEnabled, preserveInitialChoices]);
 
   useEffect(() => {
     checkStatus();

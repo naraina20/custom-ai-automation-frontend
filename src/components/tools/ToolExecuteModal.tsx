@@ -4,7 +4,13 @@ import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useUser } from '@clerk/nextjs';
 import { apiClient } from '@/lib/api-client';
-import { CustomTool, UserToolDeployment, AgentRunResponse } from '@/lib/types';
+import {
+  CustomTool,
+  UserToolDeployment,
+  AgentRunResponse,
+  GooglePickerDoc,
+} from '@/lib/types';
+import { GoogleAuthIntegrationSection, GmailAuthMode } from './GoogleAuthIntegrationSection';
 import { appToast } from '@/lib/toast';
 import {
   X,
@@ -32,6 +38,7 @@ import {
   Calendar,
   Mail,
   HardDrive,
+  Pencil,
 } from 'lucide-react';
 
 interface ToolExecuteModalProps {
@@ -48,6 +55,29 @@ function formatFileSize(bytes: number): string {
   const sizes = ['B', 'KB', 'MB', 'GB'];
   const i = Math.floor(Math.log(bytes) / Math.log(k));
   return `${parseFloat((bytes / Math.pow(k, i)).toFixed(1))} ${sizes[i]}`;
+}
+
+function isDriveFileTypeOrProduct(raw: string): boolean {
+  const s = (raw || '').toLowerCase().trim();
+  return (
+    s === 'drive_picker' ||
+    s === 'drive.file' ||
+    s.includes('picker') ||
+    s.includes('drive') ||
+    s.includes('sheet') ||
+    s.includes('spreadsheet') ||
+    s.includes('doc') ||
+    s.includes('document') ||
+    s.includes('slide') ||
+    s.includes('presentation') ||
+    s.includes('form') ||
+    s.includes('file')
+  );
+}
+
+function isGmailProduct(raw: string): boolean {
+  const s = (raw || '').toLowerCase().trim();
+  return s.includes('gmail') || s.includes('email') || s.includes('mail');
 }
 
 function isFileProperty(key: string, prop: any): boolean {
@@ -108,6 +138,14 @@ export function ToolExecuteModal({
   const [executionResponse, setExecutionResponse] = useState<AgentRunResponse | null>(null);
   const [executionError, setExecutionError] = useState<string | null>(null);
 
+  // Step 2 Google OAuth & File Integration state (managed by GoogleAuthIntegrationSection)
+  const [emailChannel, setEmailChannel] = useState<GmailAuthMode>('company_email');
+  const [appEmail, setAppEmail] = useState('');
+  const [appPassword, setAppPassword] = useState('');
+  const [drivePickerEnabled, setDrivePickerEnabled] = useState(false);
+  const [pickedGoogleFile, setPickedGoogleFile] = useState<GooglePickerDoc | null>(null);
+  const [isAuthValid, setIsAuthValid] = useState(true);
+
   // HITL decision in flight
   const [isDeciding, setIsDeciding] = useState(false);
 
@@ -138,6 +176,12 @@ export function ToolExecuteModal({
     setManualPathModes({});
     setRuntimePayload('');
     setShowAdvancedPayload(false);
+    setEmailChannel('company_email');
+    setAppEmail('');
+    setAppPassword('');
+    setDrivePickerEnabled(false);
+    setPickedGoogleFile(null);
+    setIsAuthValid(true);
 
     async function loadDeployments() {
       setIsLoadingDeployments(true);
@@ -197,15 +241,96 @@ export function ToolExecuteModal({
     [tool]
   );
 
+  // Detect Google products required by this tool
+  const toolDetectedProducts: string[] =
+    tool?.google_products && tool.google_products.length > 0
+      ? tool.google_products
+      : tool?.google_products_detected && tool.google_products_detected.length > 0
+      ? tool.google_products_detected
+      : [];
+
+  const toolTextScan = `${tool?.title || ''} ${tool?.description || ''} ${tool?.specification_summary || ''} ${tool?.tasks || ''}`.toLowerCase();
+  const hasSchemaFileProp = Object.entries(tool?.form_schema?.properties || {}).some(([k, p]) =>
+    isFileProperty(k, p)
+  );
+
+  const hasDriveProducts =
+    toolDetectedProducts.some((p) => isDriveFileTypeOrProduct(p)) ||
+    toolTextScan.includes('sheet') ||
+    toolTextScan.includes('spreadsheet') ||
+    toolTextScan.includes('drive') ||
+    toolTextScan.includes('doc') ||
+    toolTextScan.includes('document') ||
+    toolTextScan.includes('slide') ||
+    toolTextScan.includes('presentation') ||
+    toolTextScan.includes('form') ||
+    hasSchemaFileProp;
+
+  const hasGmailProduct =
+    toolDetectedProducts.some((p) => isGmailProduct(p)) ||
+    Boolean(tool?.add_gmail_oauth_flag) ||
+    toolTextScan.includes('gmail') ||
+    toolTextScan.includes('email') ||
+    toolTextScan.includes('mail');
+
+  const displayGoogleProducts = useMemo(() => {
+    const list: string[] = [];
+    if (hasDriveProducts) list.push('drive_picker');
+    if (hasGmailProduct) list.push('gmail');
+    return list;
+  }, [hasDriveProducts, hasGmailProduct]);
+
+  // Initialize Step 2 Google OAuth & File choices from the selected deployment
+  const initializeStep2GoogleChoices = useCallback(
+    (dep: UserToolDeployment | null) => {
+      const cfg = dep?.config_data || {};
+      const rawChoice = cfg.email_channel_choice || dep?.email_service || cfg.email_service || 'company_email';
+      const mappedChoice: GmailAuthMode =
+        rawChoice === 'oauth' || rawChoice === 'gmail'
+          ? 'oauth'
+          : rawChoice === 'app_password' || rawChoice === 'google_app_password'
+          ? 'app_password'
+          : 'company_email';
+
+      setEmailChannel(mappedChoice);
+      setAppEmail(dep?.google_email || cfg.gmail_app_email || '');
+      setAppPassword(dep?.google_app_password || cfg.gmail_app_password || '');
+
+      const hasSavedFile = Boolean(cfg.google_file_id);
+      const savedFileChoice = cfg.file_access_choice;
+      const shouldEnableDrive =
+        savedFileChoice === 'none'
+          ? false
+          : savedFileChoice === 'granular_picker' || hasSavedFile || hasDriveProducts;
+      setDrivePickerEnabled(shouldEnableDrive);
+
+      if (hasSavedFile) {
+        setPickedGoogleFile({
+          id: String(cfg.google_file_id),
+          name: cfg.google_file_name || 'Connected Google File',
+          mimeType: cfg.google_file_mime || 'application/vnd.google-apps.spreadsheet',
+          type: 'file',
+          url: cfg.google_file_url || '',
+        });
+      } else {
+        setPickedGoogleFile(null);
+      }
+    },
+    [hasDriveProducts]
+  );
+
   // Handle advancing from Step 1 to Step 2
-  const handleProceedToStep2 = () => {
-    if (!selectedDeployment) {
+  const handleProceedToStep2 = (targetDep?: UserToolDeployment) => {
+    const depToUse = targetDep || selectedDeployment;
+    if (!depToUse) {
       appToast.warning('Select an Instance', {
         description: 'Please select a deployed instance before proceeding.',
       });
       return;
     }
-    initializeStep2Values(selectedDeployment);
+    setSelectedDeploymentId(depToUse.id);
+    initializeStep2Values(depToUse);
+    initializeStep2GoogleChoices(depToUse);
     setStep(2);
     setExecutionResponse(null);
     setExecutionError(null);
@@ -353,6 +478,13 @@ export function ToolExecuteModal({
       return;
     }
 
+    if (!isAuthValid) {
+      appToast.warning('Google Authorization Needed', {
+        description: 'Please authorize the enabled Google permissions or toggle them off before executing.',
+      });
+      return;
+    }
+
     setIsRunning(true);
     setExecutionError(null);
     setExecutionResponse(null);
@@ -370,12 +502,41 @@ export function ToolExecuteModal({
       }
     }
 
+    const mappedEmailService =
+      emailChannel === 'oauth'
+        ? 'gmail'
+        : emailChannel === 'app_password'
+        ? 'google_app_password'
+        : 'company_email';
+
+    const effectiveDeployData: Record<string, any> = {
+      ...(selectedDeployment.config_data || {}),
+      email_service: mappedEmailService,
+      email_channel_choice: emailChannel,
+      gmail_app_email: appEmail.trim(),
+      gmail_app_password: appPassword.trim(),
+      file_access_choice: drivePickerEnabled ? 'granular_picker' : 'none',
+      file_products: drivePickerEnabled && hasDriveProducts ? ['drive_picker'] : [],
+    };
+
+    if (drivePickerEnabled && pickedGoogleFile) {
+      effectiveDeployData.google_file_id = pickedGoogleFile.id;
+      effectiveDeployData.google_file_name = pickedGoogleFile.name;
+      effectiveDeployData.google_file_mime = pickedGoogleFile.mimeType;
+      effectiveDeployData.google_file_url = pickedGoogleFile.url;
+    } else {
+      delete effectiveDeployData.google_file_id;
+      delete effectiveDeployData.google_file_name;
+      delete effectiveDeployData.google_file_mime;
+      delete effectiveDeployData.google_file_url;
+    }
+
     try {
       const res = await apiClient.runAgent({
         tool_id: tool.id,
         user_id: currentUserId,
         input_data: finalInputData,
-        deploy_tool_data: selectedDeployment.config_data || {},
+        deploy_tool_data: effectiveDeployData,
       });
       setExecutionResponse(res);
       appToast.success('Execution Started', {
@@ -653,7 +814,19 @@ export function ToolExecuteModal({
                           </div>
                         </div>
 
-                        <div className="shrink-0 pt-0.5">
+                        <div className="shrink-0 pt-0.5 flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleProceedToStep2(dep);
+                            }}
+                            className="p-1.5 rounded-lg text-slate-400 hover:text-indigo-300 hover:bg-indigo-500/15 border border-slate-800 hover:border-indigo-500/30 transition-colors"
+                            title="Edit & fill inputs for this instance"
+                            aria-label={`Edit Instance #${idx + 1}`}
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                          </button>
                           <input
                             type="radio"
                             name="selectedDeployment"
@@ -797,6 +970,54 @@ export function ToolExecuteModal({
                   Change Instance
                 </button>
               </div>
+
+              {/* Google OAuth & File Permissions (Same reusable GoogleAuthIntegrationSection) */}
+              {(hasDriveProducts || hasGmailProduct) && (
+                <div className="p-4 rounded-xl bg-slate-950/60 border border-slate-800">
+                  <GoogleAuthIntegrationSection
+                    key={`exec-google-auth-${selectedDeployment?.id}`}
+                    userId={currentUserId}
+                    products={displayGoogleProducts}
+                    emailChoice={emailChannel}
+                    setEmailChoice={setEmailChannel}
+                    appEmail={appEmail}
+                    setAppEmail={setAppEmail}
+                    appPassword={appPassword}
+                    setAppPassword={setAppPassword}
+                    drivePickerEnabled={drivePickerEnabled}
+                    setDrivePickerEnabled={setDrivePickerEnabled}
+                    pickedGoogleFile={pickedGoogleFile}
+                    setPickedGoogleFile={(doc) => {
+                      setPickedGoogleFile(doc);
+                      if (!selectedDeployment) return;
+                      setDeployments((prev) =>
+                        prev.map((d) => {
+                          if (d.id !== selectedDeployment.id) return d;
+                          const nextConfig = { ...(d.config_data || {}) };
+                          if (doc) {
+                            nextConfig.google_file_id = doc.id;
+                            nextConfig.google_file_name = doc.name;
+                            nextConfig.google_file_mime = doc.mimeType;
+                            nextConfig.google_file_url = doc.url;
+                            nextConfig.file_access_choice = 'granular_picker';
+                          } else {
+                            delete nextConfig.google_file_id;
+                            delete nextConfig.google_file_name;
+                            delete nextConfig.google_file_mime;
+                            delete nextConfig.google_file_url;
+                          }
+                          return { ...d, config_data: nextConfig };
+                        })
+                      );
+                    }}
+                    drivePickerMimeTypes="application/vnd.google-apps.spreadsheet"
+                    showGmailSection={hasGmailProduct}
+                    showDriveSection={hasDriveProducts}
+                    preserveInitialChoices={true}
+                    onAuthValidityChange={(valid) => setIsAuthValid(valid)}
+                  />
+                </div>
+              )}
 
               {/* Schema Inputs Section */}
               <div className="space-y-3">
@@ -1193,13 +1414,18 @@ export function ToolExecuteModal({
 
                 <button
                   type="submit"
-                  disabled={isRunning || !areAllRequiredFieldsFilled}
+                  disabled={isRunning || !areAllRequiredFieldsFilled || !isAuthValid}
                   className="flex-1 inline-flex items-center justify-center gap-2 py-3 px-4 rounded-xl bg-gradient-to-r from-indigo-600 to-purple-600 hover:from-indigo-500 hover:to-purple-500 disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-bold shadow-lg shadow-indigo-600/30 transition-all active:scale-[0.99]"
                 >
                   {isRunning ? (
                     <>
                       <Loader2 className="w-4 h-4 animate-spin" />
                       <span>Executing Workflow...</span>
+                    </>
+                  ) : !isAuthValid ? (
+                    <>
+                      <AlertCircle className="w-4 h-4 text-amber-300" />
+                      <span>Verify Google Permissions or Toggle Off</span>
                     </>
                   ) : !areAllRequiredFieldsFilled ? (
                     <>
@@ -1340,7 +1566,7 @@ export function ToolExecuteModal({
           {step === 1 && deployments.length > 0 && (
             <button
               type="button"
-              onClick={handleProceedToStep2}
+              onClick={() => handleProceedToStep2()}
               disabled={!selectedDeployment}
               className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-bold shadow-lg shadow-indigo-600/25 transition-all active:scale-[0.99]"
             >

@@ -200,6 +200,55 @@ export function CreateToolModal({ isOpen, onClose, onSuccess }: CreateToolModalP
   const [copied, setCopied] = useState(false);
   const [step3Error, setStep3Error] = useState<string | null>(null);
 
+  // Step 3 Product Detection & Dynamic OAuth Scope Calculation (kept above early return per Rules of Hooks)
+  const step3Detected: string[] = (createdTool?.google_products && createdTool.google_products.length > 0)
+    ? createdTool.google_products
+    : (createdTool?.google_products_detected && createdTool.google_products_detected.length > 0)
+      ? createdTool.google_products_detected
+      : (googleProductsDetected || []);
+
+  const titleDescScan = `${createdTool?.title || ''} ${createdTool?.description || ''} ${createdTool?.specification_summary || ''}`.toLowerCase();
+
+  const hasSchemaFileProperty = Object.entries(createdTool?.form_schema?.properties || {}).some(([k, p]: [string, any]) => {
+    const type = (p?.type || '').toLowerCase();
+    const format = (p?.format || '').toLowerCase();
+    const title = (p?.title || '').toLowerCase();
+    const keyLower = k.toLowerCase();
+    return type === 'file' || type === 'image' || format === 'file' || format === 'image' || format === 'document' ||
+      (type === 'string' && (keyLower.includes('file') || keyLower.includes('image') || title.includes('file') || title.includes('image')));
+  });
+
+  const hasDriveProducts = step3Detected.some((p: string) => isDriveFileTypeOrProduct(p)) ||
+    titleDescScan.includes('sheet') ||
+    titleDescScan.includes('spreadsheet') ||
+    titleDescScan.includes('drive') ||
+    titleDescScan.includes('doc') ||
+    titleDescScan.includes('document') ||
+    titleDescScan.includes('slide') ||
+    titleDescScan.includes('presentation') ||
+    titleDescScan.includes('form') ||
+    hasSchemaFileProperty;
+
+  const hasGmail = step3Detected.some((p: string) => isGmailProduct(p)) ||
+    titleDescScan.includes('gmail') ||
+    titleDescScan.includes('email') ||
+    titleDescScan.includes('mail');
+
+  // Universal permissions list: only Google Drive Picker for all drive file types & drive product, and Gmail for gmail
+  const step3DisplayProducts = useMemo(() => {
+    const list: string[] = [];
+    if (hasDriveProducts) list.push('drive_picker');
+    if (hasGmail) list.push('gmail');
+    return list;
+  }, [hasDriveProducts, hasGmail]);
+
+  // Auto-enable drive picker if tool detects drive file types or product
+  useEffect(() => {
+    if (step === 3 && hasDriveProducts) {
+      setStep3DrivePickerEnabled(true);
+    }
+  }, [step, hasDriveProducts]);
+
   if (!isOpen) return null;
 
   // Handle AI Improvement of Description
@@ -615,55 +664,6 @@ export function CreateToolModal({ isOpen, onClose, onSuccess }: CreateToolModalP
       setIsDeploying(false);
     }
   };
-
-  // Step 3 Product Detection & Dynamic OAuth Scope Calculation
-  const step3Detected: string[] = (createdTool?.google_products && createdTool.google_products.length > 0)
-    ? createdTool.google_products
-    : (createdTool?.google_products_detected && createdTool.google_products_detected.length > 0)
-      ? createdTool.google_products_detected
-      : (googleProductsDetected || []);
-
-  const titleDescScan = `${createdTool?.title || ''} ${createdTool?.description || ''} ${createdTool?.specification_summary || ''}`.toLowerCase();
-
-  const hasSchemaFileProperty = Object.entries(createdTool?.form_schema?.properties || {}).some(([k, p]: [string, any]) => {
-    const type = (p?.type || '').toLowerCase();
-    const format = (p?.format || '').toLowerCase();
-    const title = (p?.title || '').toLowerCase();
-    const keyLower = k.toLowerCase();
-    return type === 'file' || type === 'image' || format === 'file' || format === 'image' || format === 'document' ||
-      (type === 'string' && (keyLower.includes('file') || keyLower.includes('image') || title.includes('file') || title.includes('image')));
-  });
-
-  const hasDriveProducts = step3Detected.some((p: string) => isDriveFileTypeOrProduct(p)) ||
-    titleDescScan.includes('sheet') ||
-    titleDescScan.includes('spreadsheet') ||
-    titleDescScan.includes('drive') ||
-    titleDescScan.includes('doc') ||
-    titleDescScan.includes('document') ||
-    titleDescScan.includes('slide') ||
-    titleDescScan.includes('presentation') ||
-    titleDescScan.includes('form') ||
-    hasSchemaFileProperty;
-
-  const hasGmail = step3Detected.some((p: string) => isGmailProduct(p)) ||
-    titleDescScan.includes('gmail') ||
-    titleDescScan.includes('email') ||
-    titleDescScan.includes('mail');
-
-  // Universal permissions list: only Google Drive Picker for all drive file types & drive product, and Gmail for gmail
-  const step3DisplayProducts = useMemo(() => {
-    const list: string[] = [];
-    if (hasDriveProducts) list.push('drive_picker');
-    if (hasGmail) list.push('gmail');
-    return list;
-  }, [hasDriveProducts, hasGmail]);
-
-  // Auto-enable drive picker if tool detects drive file types or product
-  useEffect(() => {
-    if (step === 3 && hasDriveProducts) {
-      setStep3DrivePickerEnabled(true);
-    }
-  }, [step, hasDriveProducts]);
 
   const fileProducts = hasDriveProducts ? ['drive_picker'] : [];
   const hasFileProducts = hasDriveProducts;
