@@ -68,6 +68,10 @@ export const apiClient = {
     return fetchFromProxy<CustomTool[]>(`tools/marketplace/${qParam}`);
   },
 
+  async getToolBySlug(slug: string): Promise<CustomTool> {
+    return fetchFromProxy<CustomTool>(`tools/detail/${encodeURIComponent(slug)}/`);
+  },
+
   async getMyTools(authorId?: string, query?: string): Promise<CustomTool[]> {
     const params = new URLSearchParams();
     if (authorId) params.append('author_id', authorId);

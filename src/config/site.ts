@@ -10,4 +10,4 @@ export const APP_NAME = COMPANY_NAME;
 export const APP_TITLE = `${COMPANY_NAME} | Autonomous Tool Engineering & Tax Intelligence`;
 export const APP_DESCRIPTION = `Enterprise AI Tool Creation, LangGraph Human-in-the-Loop Orchestration, and Indian GST/Tax Intelligence Assistant powered by ${COMPANY_NAME}.`;
 
-export const APP_URL = process.env.NEXT_PUBLIC_APP_URL || 'http://localhost:3000';
+export const APP_URL = (process.env.NEXT_PUBLIC_APP_URL || 'https://customaitools.bodhixtech.in').replace(/\/+$/, '');

@@ -1,9 +1,10 @@
 'use client';
 
 import React, { createContext, useContext, useEffect, useState, useRef, useCallback } from 'react';
-import { useUser } from '@clerk/nextjs';
+import { useAuth, useUser } from '@clerk/nextjs';
 import { AppNotification } from './types';
 import { appToast } from './toast';
+import { useAuthSession } from '@/components/providers/AuthSessionGuard';
 
 interface NotificationContextType {
   notifications: AppNotification[];
@@ -19,8 +20,12 @@ interface NotificationContextType {
 const NotificationContext = createContext<NotificationContextType | undefined>(undefined);
 
 export function NotificationProvider({ children }: { children: React.ReactNode }) {
-  const { user, isSignedIn } = useUser();
-  const currentUserId = user?.id || (isSignedIn ? 'authenticated_user' : 'guest_user');
+  const { user, isSignedIn, isLoaded: isUserLoaded } = useUser();
+  const { isLoaded: isAuthLoaded } = useAuth();
+  const { isAuthReady } = useAuthSession();
+  const authenticatedUserId =
+    isAuthReady && isUserLoaded && isAuthLoaded && isSignedIn && user?.id ? user.id : null;
+  const currentUserId = authenticatedUserId || 'guest_user';
 
   const [notifications, setNotifications] = useState<AppNotification[]>([]);
   const [isConnected, setIsConnected] = useState(false);
@@ -53,21 +58,35 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
 
   const connectWebSocket = useCallback(() => {
     if (typeof window === 'undefined') return;
+    if (!authenticatedUserId) {
+      if (socketRef.current) {
+        socketRef.current.close();
+        socketRef.current = null;
+      }
+      setIsConnected(false);
+      return;
+    }
 
     if (socketRef.current) {
       socketRef.current.close();
       socketRef.current = null;
     }
 
-    // Determine correct WS host
-    const isDev = process.env.NODE_ENV !== 'production';
+    // Determine correct backend WebSocket endpoint (Next.js frontend does not host /ws/)
+    const configuredWsBase = (process.env.NEXT_PUBLIC_WS_URL || '').trim().replace(/\/+$/, '');
+    const isLocalHost =
+      window.location.hostname === 'localhost' ||
+      window.location.hostname === '127.0.0.1';
     const wsProto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    let wsHost = '127.0.0.1:8000';
-    if (!isDev) {
-      wsHost = window.location.host;
-    }
+    const wsHost = isLocalHost
+      ? '127.0.0.1:8000'
+      : window.location.hostname.startsWith('api.')
+      ? window.location.host
+      : `api.${window.location.host}`;
 
-    const wsUrl = `${wsProto}//${wsHost}/ws/notifications/${currentUserId}/`;
+    const wsUrl = configuredWsBase
+      ? `${configuredWsBase}/ws/notifications/${authenticatedUserId}/`
+      : `${wsProto}//${wsHost}/ws/notifications/${authenticatedUserId}/`;
 
     try {
       const ws = new WebSocket(wsUrl);
@@ -155,11 +174,13 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
       ws.onclose = () => {
         setIsConnected(false);
         socketRef.current = null;
-        // Auto-reconnect with 3.5s delay
+        // Auto-reconnect with 3.5s delay only while user remains authenticated
         if (reconnectTimeoutRef.current) clearTimeout(reconnectTimeoutRef.current);
-        reconnectTimeoutRef.current = setTimeout(() => {
-          connectWebSocket();
-        }, 3500);
+        if (authenticatedUserId) {
+          reconnectTimeoutRef.current = setTimeout(() => {
+            connectWebSocket();
+          }, 3500);
+        }
       };
 
       ws.onerror = () => {
@@ -168,7 +189,7 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
     } catch (err) {
       console.warn('[Notification Gateway] Failed to instantiate WebSocket:', err);
     }
-  }, [currentUserId]);
+  }, [authenticatedUserId, currentUserId]);
 
   useEffect(() => {
     connectWebSocket();

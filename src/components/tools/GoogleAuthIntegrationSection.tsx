@@ -83,6 +83,7 @@ export interface GoogleAuthIntegrationSectionProps {
 
   onAuthValidityChange?: (isValid: boolean) => void;
   preserveInitialChoices?: boolean;
+  hasSavedAppPassword?: boolean;
   className?: string;
 }
 
@@ -110,6 +111,7 @@ export function GoogleAuthIntegrationSection({
   showDriveSection = true,
   onAuthValidityChange,
   preserveInitialChoices = false,
+  hasSavedAppPassword = false,
   className = '',
 }: GoogleAuthIntegrationSectionProps) {
   const { clientId } = useGoogleOAuth();
@@ -242,7 +244,7 @@ export function GoogleAuthIntegrationSection({
     // 1. Gmail validation:
     if (hasGmail) {
       if (emailChoice === 'oauth' && !isProductVerified('gmail')) return false;
-      if (emailChoice === 'app_password' && (!appEmail.trim() || !appPassword.trim())) return false;
+      if (emailChoice === 'app_password' && (!appEmail.trim() || (!hasSavedAppPassword && !appPassword.trim()))) return false;
     }
 
     // 2. Drive Picker validation:
@@ -257,6 +259,7 @@ export function GoogleAuthIntegrationSection({
     isProductVerified,
     appEmail,
     appPassword,
+    hasSavedAppPassword,
     hasDrivePicker,
     drivePickerEnabled,
   ]);
@@ -645,21 +648,22 @@ export function GoogleAuthIntegrationSection({
                 </div>
                 <div>
                   <label className="block text-[11px] font-semibold text-slate-300 mb-1">
-                    16-Character App Password *
+                    {hasSavedAppPassword ? 'Change App Password' : '16-Character App Password *'}
                   </label>
                   <input
                     type="password"
                     value={appPassword}
                     onChange={(e) => setAppPassword && setAppPassword(e.target.value)}
-                    placeholder="xxxx xxxx xxxx xxxx"
-                    required
+                    placeholder={hasSavedAppPassword ? 'Enter new app password (optional)' : 'xxxx xxxx xxxx xxxx'}
+                    required={!hasSavedAppPassword}
+                    autoComplete="new-password"
                     className={`w-full px-2.5 py-1.5 rounded-lg bg-slate-900 border text-xs text-white focus:outline-none transition-colors ${
-                      !appPassword.trim()
+                      !hasSavedAppPassword && !appPassword.trim()
                         ? 'border-rose-500/70 focus:border-rose-500 ring-1 ring-rose-500/20'
                         : 'border-slate-700 focus:border-indigo-500'
                     }`}
                   />
-                  {!appPassword.trim() && (
+                  {!hasSavedAppPassword && !appPassword.trim() && (
                     <span className="text-[10px] text-rose-400 mt-1 block">Password required</span>
                   )}
                 </div>

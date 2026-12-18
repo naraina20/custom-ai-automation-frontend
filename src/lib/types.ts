@@ -105,7 +105,7 @@ export interface UserToolDeployment {
   email_service?: 'gmail' | 'app_password' | 'company_email';
   drive_file_mode?: 'granular_picker' | 'manual_delegation' | 'none' | null;
   google_email?: string;
-  google_app_password?: string;
+  has_google_app_password?: boolean;
   shared_assets?: SharedUserAssetSummary[];
   is_active: boolean;
   created_at: string;

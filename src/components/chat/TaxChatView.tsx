@@ -4,6 +4,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import Link from 'next/link';
 import ReactMarkdown from 'react-markdown';
 import { useUser, UserButton } from '@clerk/nextjs';
+import { useAuthSession } from '@/components/providers/AuthSessionGuard';
 import { apiClient } from '@/lib/api-client';
 import { TaxChatMessage, TaxChatSession } from '@/lib/types';
 import { COMPANY_NAME } from '@/config/site';
@@ -41,6 +42,7 @@ const SUGGESTIONS = [
 
 export function TaxChatView() {
   const { user, isSignedIn, isLoaded: isUserLoaded } = useUser();
+  const { isAuthReady } = useAuthSession();
   const currentUserId = user?.id || 'guest_user';
 
   // Guest login prompt modal (skippable)
@@ -86,8 +88,9 @@ export function TaxChatView() {
     scrollToBottom();
   }, [messages, isSending]);
 
-  // Load user sessions on mount
+  // Load user sessions on mount only after Clerk auth finishes resolving
   useEffect(() => {
+    if (!isUserLoaded || !isAuthReady) return;
     const loadSessions = async () => {
       setIsLoadingSessions(true);
       try {
@@ -100,7 +103,7 @@ export function TaxChatView() {
       }
     };
     loadSessions();
-  }, [currentUserId]);
+  }, [currentUserId, isUserLoaded, isAuthReady]);
 
   // Load history when activeSessionId changes
   useEffect(() => {

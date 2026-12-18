@@ -21,6 +21,9 @@ import {
 } from 'lucide-react';
 import { HomeNavbarAuth } from '@/components/home/HomeNavbarAuth';
 import { COMPANY_NAME, APP_TITLE, APP_DESCRIPTION } from '@/config/site';
+import { fetchMarketplaceToolsServer, getServerSiteUrl } from '@/lib/server-tools';
+
+export const dynamic = 'force-dynamic';
 
 export const metadata: Metadata = {
   title: `${COMPANY_NAME} | Autonomous AI Tools Platform & Indian GST Tax Copilot`,
@@ -67,18 +70,22 @@ export const metadata: Metadata = {
   },
 };
 
-export default function LandingPage() {
+export default async function LandingPage() {
+  const siteUrl = await getServerSiteUrl();
+  const publicTools = await fetchMarketplaceToolsServer();
+  const featuredTools = publicTools.slice(0, 6);
+
   const structuredData = {
     '@context': 'https://schema.org',
     '@graph': [
       {
         '@type': 'WebSite',
         name: COMPANY_NAME,
-        url: 'http://localhost:3000',
+        url: siteUrl,
         description: APP_DESCRIPTION,
         potentialAction: {
           '@type': 'SearchAction',
-          target: 'http://localhost:3000/tools?q={search_term_string}',
+          target: `${siteUrl}/tools?q={search_term_string}`,
           'query-input': 'required name=search_term_string',
         },
       },
@@ -137,8 +144,8 @@ export default function LandingPage() {
           >
             <Wrench className="w-3.5 h-3.5 text-indigo-400" />
             <span>AI Tools Platform</span>
-            <span className="text-[9px] bg-slate-800 px-1.5 py-0.5 rounded text-slate-400">
-              Auth
+            <span className="text-[9px] bg-indigo-500/15 text-indigo-300 border border-indigo-500/30 px-1.5 py-0.5 rounded">
+              Tools
             </span>
           </Link>
           <Link
@@ -239,8 +246,8 @@ export default function LandingPage() {
                     <Wrench className="w-6 h-6" />
                   </div>
                   <span className="text-[10px] font-semibold px-2.5 py-1 rounded-full bg-indigo-500/10 text-indigo-300 border border-indigo-500/20 flex items-center gap-1">
-                    <Lock className="w-3 h-3" />
-                    <span>Login Protected</span>
+                    <Sparkles className="w-3 h-3" />
+                    <span>Public Marketplace</span>
                   </span>
                 </div>
 
@@ -329,6 +336,69 @@ export default function LandingPage() {
                 </Link>
               </div>
             </article>
+          </div>
+        </section>
+
+        {/* Featured Public AI Tools & Marketplace CTA */}
+        <section aria-labelledby="featured-tools-heading" className="w-full space-y-6 pt-6 text-left">
+          {featuredTools.length > 0 && (
+            <>
+              <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
+                <div>
+                  <h2 id="featured-tools-heading" className="text-xl md:text-2xl font-bold tracking-tight text-white">
+                    Explore Public AI Tools
+                  </h2>
+                  <p className="text-xs text-slate-400 mt-1">
+                    Ready-to-deploy autonomous workflows built on the {COMPANY_NAME} gateway.
+                  </p>
+                </div>
+                <Link
+                  href="/tools"
+                  className="inline-flex items-center gap-1.5 text-xs font-semibold text-indigo-400 hover:text-indigo-300 transition-colors shrink-0"
+                >
+                  <span>View All Tools</span>
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </Link>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                {featuredTools.map((tool) => (
+                  <Link
+                    key={tool.id}
+                    href={`/tools/${tool.slug}`}
+                    className="group p-5 rounded-2xl border border-slate-800/80 bg-slate-900/40 hover:border-indigo-500/40 hover:bg-slate-900/70 transition-all flex flex-col justify-between gap-3"
+                  >
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-white group-hover:text-indigo-300 transition-colors truncate">
+                          <Wrench className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
+                          <span className="truncate">{tool.title}</span>
+                        </span>
+                        <ArrowRight className="w-3.5 h-3.5 text-slate-500 group-hover:text-indigo-400 group-hover:translate-x-0.5 transition-all shrink-0" />
+                      </div>
+                      <p className="text-xs text-slate-400 line-clamp-2 leading-relaxed">
+                        {tool.description}
+                      </p>
+                    </div>
+                    <span className="text-[10px] font-mono text-indigo-400/90">
+                      /tools/{tool.slug}
+                    </span>
+                  </Link>
+                ))}
+              </div>
+            </>
+          )}
+
+          {/* Big Marketplace CTA Button */}
+          <div className="pt-2 flex justify-center">
+            <Link
+              href="/tools"
+              className="w-full sm:w-auto inline-flex items-center justify-center gap-3 py-4 px-8 rounded-2xl bg-gradient-to-r from-indigo-600 via-indigo-500 to-purple-600 hover:from-indigo-500 hover:to-purple-500 text-white font-bold text-sm md:text-base shadow-2xl shadow-indigo-600/30 border border-indigo-400/30 transition-all hover:scale-[1.02] active:scale-[0.98]"
+            >
+              <Wrench className="w-5 h-5" />
+              <span>See All Marketplace Tools</span>
+              <ArrowRight className="w-5 h-5" />
+            </Link>
           </div>
         </section>
 

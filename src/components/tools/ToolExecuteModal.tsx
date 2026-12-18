@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useUser } from '@clerk/nextjs';
 import { apiClient } from '@/lib/api-client';
@@ -50,6 +50,7 @@ interface ToolExecuteModalProps {
   onClose: () => void;
   userDeployments?: UserToolDeployment[];
   onOpenDeploy?: (tool: CustomTool) => void;
+  initialDeploymentId?: number | null;
 }
 
 function formatFileSize(bytes: number): string {
@@ -110,6 +111,7 @@ export function ToolExecuteModal({
   onClose,
   userDeployments: propDeployments,
   onOpenDeploy,
+  initialDeploymentId,
 }: ToolExecuteModalProps) {
   const { user } = useUser();
   const currentUserId = user?.id || 'guest_user';
@@ -157,6 +159,7 @@ export function ToolExecuteModal({
 
   // Tool Overview (Description & Confirmed Tasks) toggle
   const [isOverviewExpanded, setIsOverviewExpanded] = useState(true);
+  const autoAdvancedRef = useRef(false);
 
   // Parse task points from tool.tasks for atomic step display
   const taskPoints = useMemo(() => {
@@ -170,8 +173,12 @@ export function ToolExecuteModal({
 
   // Reset state on open or tool change
   useEffect(() => {
-    if (!isOpen || !tool) return;
+    if (!isOpen || !tool) {
+      autoAdvancedRef.current = false;
+      return;
+    }
 
+    autoAdvancedRef.current = false;
     setStep(1);
     setIsOverviewExpanded(true);
     setExecutionResponse(null);
@@ -198,7 +205,10 @@ export function ToolExecuteModal({
         const fetched = await apiClient.getUserDeployments(currentUserId, tool!.id);
         setDeployments(fetched);
         if (fetched.length > 0) {
-          setSelectedDeploymentId(fetched[0].id);
+          const preferred = initialDeploymentId
+            ? fetched.find((d) => d.id === initialDeploymentId)
+            : null;
+          setSelectedDeploymentId(preferred ? preferred.id : fetched[0].id);
         } else {
           setSelectedDeploymentId(null);
         }
@@ -209,7 +219,12 @@ export function ToolExecuteModal({
             (d) => (typeof d.tool === 'object' ? d.tool.id : d.tool) === tool!.id
           );
           setDeployments(filtered);
-          if (filtered.length > 0) setSelectedDeploymentId(filtered[0].id);
+          if (filtered.length > 0) {
+            const preferred = initialDeploymentId
+              ? filtered.find((d) => d.id === initialDeploymentId)
+              : null;
+            setSelectedDeploymentId(preferred ? preferred.id : filtered[0].id);
+          }
         }
       } finally {
         setIsLoadingDeployments(false);
@@ -217,7 +232,7 @@ export function ToolExecuteModal({
     }
 
     loadDeployments();
-  }, [isOpen, tool, currentUserId, propDeployments]);
+  }, [isOpen, tool, currentUserId, propDeployments, initialDeploymentId]);
 
   // Selected deployment object
   const selectedDeployment = useMemo(() => {
@@ -303,12 +318,12 @@ export function ToolExecuteModal({
 
       setEmailChannel(mappedChoice);
       setAppEmail(dep?.google_email || '');
-      setAppPassword(dep?.google_app_password || '');
+      setAppPassword('');
       setRequiresHitl(Boolean(dep?.requires_hitl ?? cfg.requires_hitl));
       setNotifyOnCompletion(Boolean(dep?.notify_on_completion ?? cfg.notify_on_completion));
 
       const savedAsset = dep?.shared_assets?.[0];
-      const hasSavedFile = Boolean(savedAsset?.google_file_or_folder_id || cfg.google_file_id);
+      const hasSavedFile = Boolean(savedAsset?.google_file_or_folder_id);
       const savedFileMode = dep?.drive_file_mode ?? cfg.file_access_choice;
       const shouldEnableDrive =
         savedFileMode === 'none'
@@ -316,14 +331,14 @@ export function ToolExecuteModal({
           : savedFileMode === 'granular_picker' || hasSavedFile || hasDriveProducts;
       setDrivePickerEnabled(shouldEnableDrive);
 
-      if (hasSavedFile) {
+      if (hasSavedFile && savedAsset) {
         setPickedGoogleFile({
-          id: String(savedAsset?.google_file_or_folder_id || cfg.google_file_id),
-          name: savedAsset?.asset_name || cfg.google_file_name || 'Connected Google File',
-          mimeType: savedAsset?.mime_type || cfg.google_file_mime || 'application/vnd.google-apps.spreadsheet',
+          id: String(savedAsset.google_file_or_folder_id),
+          name: savedAsset.asset_name || 'Connected Google File',
+          mimeType: savedAsset.mime_type || 'application/vnd.google-apps.spreadsheet',
           type: 'file',
-          url: cfg.google_file_url || '',
-          sharedUserAssetId: savedAsset?.id,
+          url: '',
+          sharedUserAssetId: savedAsset.id,
         });
       } else {
         setPickedGoogleFile(null);
@@ -331,6 +346,21 @@ export function ToolExecuteModal({
     },
     [hasDriveProducts]
   );
+
+  // Auto-advance to Step 2 when opened directly for a specific deployment instance
+  useEffect(() => {
+    if (!isOpen || !initialDeploymentId || isLoadingDeployments || autoAdvancedRef.current) {
+      return;
+    }
+    const target = deployments.find((d) => d.id === initialDeploymentId);
+    if (target) {
+      autoAdvancedRef.current = true;
+      setSelectedDeploymentId(target.id);
+      initializeStep2Values(target);
+      initializeStep2GoogleChoices(target);
+      setStep(2);
+    }
+  }, [isOpen, initialDeploymentId, isLoadingDeployments, deployments, initializeStep2Values, initializeStep2GoogleChoices]);
 
   // Handle advancing from Step 1 to Step 2
   const handleProceedToStep2 = (targetDep?: UserToolDeployment) => {
@@ -494,7 +524,6 @@ export function ToolExecuteModal({
       ...(selectedDeployment?.config_data || {}),
       requires_hitl: requiresHitl,
       notify_on_completion: notifyOnCompletion,
-      file_products: drivePickerEnabled && hasDriveProducts ? ['drive_picker'] : [],
     };
 
     Object.entries(executeValues).forEach(([key, val]) => {
@@ -505,17 +534,12 @@ export function ToolExecuteModal({
       nextConfig[key] = val;
     });
 
-    if (drivePickerEnabled && pickedGoogleFile) {
-      nextConfig.google_file_id = pickedGoogleFile.id;
-      nextConfig.google_file_name = pickedGoogleFile.name;
-      nextConfig.google_file_mime = pickedGoogleFile.mimeType;
-      nextConfig.google_file_url = pickedGoogleFile.url;
-    } else {
-      delete nextConfig.google_file_id;
-      delete nextConfig.google_file_name;
-      delete nextConfig.google_file_mime;
-      delete nextConfig.google_file_url;
-    }
+    delete nextConfig.file_products;
+    delete nextConfig.google_file_id;
+    delete nextConfig.google_file_name;
+    delete nextConfig.google_file_mime;
+    delete nextConfig.google_file_url;
+    delete nextConfig.google_file_id_status;
 
     return {
       emailService,
@@ -558,7 +582,7 @@ export function ToolExecuteModal({
         email_service: emailService,
         drive_file_mode: driveFileMode,
         google_email: googleEmail,
-        google_app_password: googleAppPassword,
+        ...(googleAppPassword ? { google_app_password: googleAppPassword } : {}),
         shared_user_asset_id: drivePickerEnabled ? (pickedGoogleFile?.sharedUserAssetId ?? null) : null,
       });
 
@@ -633,7 +657,7 @@ export function ToolExecuteModal({
       drive_file_mode: driveFileMode,
       notify_on_completion: notifyOnCompletion,
       google_email: googleEmail,
-      google_app_password: googleAppPassword,
+      ...(googleAppPassword ? { google_app_password: googleAppPassword } : {}),
     };
 
     try {
@@ -837,8 +861,7 @@ export function ToolExecuteModal({
                   const isSelected = dep.id === selectedDeployment?.id;
                   const emailService = dep.email_service || 'company_email';
                   const targetEmail = dep.google_email || '';
-                  const googleFileName =
-                    dep.shared_assets?.[0]?.asset_name || dep.config_data?.google_file_name;
+                  const googleFileName = dep.shared_assets?.[0]?.asset_name;
                   const depWebhookSecret = dep.user_webhook_secret;
                   const depWebhookUrl = depWebhookSecret
                     ? `${host}/api/proxy/webhooks/${depWebhookSecret}/`
@@ -1098,34 +1121,15 @@ export function ToolExecuteModal({
                     pickedGoogleFile={pickedGoogleFile}
                     setPickedGoogleFile={(doc) => {
                       setPickedGoogleFile(doc);
-                      if (!selectedDeployment) return;
-                      setDeployments((prev) =>
-                        prev.map((d) => {
-                          if (d.id !== selectedDeployment.id) return d;
-                          const nextConfig = { ...(d.config_data || {}) };
-                          if (doc) {
-                            nextConfig.google_file_id = doc.id;
-                            nextConfig.google_file_name = doc.name;
-                            nextConfig.google_file_mime = doc.mimeType;
-                            nextConfig.google_file_url = doc.url;
-                          } else {
-                            delete nextConfig.google_file_id;
-                            delete nextConfig.google_file_name;
-                            delete nextConfig.google_file_mime;
-                            delete nextConfig.google_file_url;
-                          }
-                          return {
-                            ...d,
-                            drive_file_mode: doc ? 'granular_picker' : d.drive_file_mode,
-                            config_data: nextConfig,
-                          };
-                        })
-                      );
                     }}
                     drivePickerMimeTypes="application/vnd.google-apps.spreadsheet"
                     showGmailSection={hasGmailProduct}
                     showDriveSection={hasDriveProducts}
                     preserveInitialChoices={true}
+                    hasSavedAppPassword={Boolean(
+                      selectedDeployment?.has_google_app_password ||
+                        selectedDeployment?.email_service === 'app_password'
+                    )}
                     onAuthValidityChange={(valid) => setIsAuthValid(valid)}
                   />
                 </div>

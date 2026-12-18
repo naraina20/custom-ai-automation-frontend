@@ -325,8 +325,12 @@ export function ToolDeployModal({ tool, isOpen, onClose, onDeploySuccess }: Tool
 
       const configData: Record<string, any> = {
         ...configValues,
-        file_products: isDriveActive && hasDriveProducts ? ['drive_picker'] : [],
       };
+      delete configData.file_products;
+      delete configData.google_file_id;
+      delete configData.google_file_name;
+      delete configData.google_file_mime;
+      delete configData.google_file_url;
 
       const res = await apiClient.deployTool({
         tool_id: tool.id,
