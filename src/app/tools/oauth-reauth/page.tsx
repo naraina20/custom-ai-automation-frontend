@@ -280,21 +280,21 @@ function OAuthReauthContent() {
     const gmailNeeded = finalProductsList.includes('gmail') || Boolean(tool?.add_gmail_oauth_flag) || titleDescTasksScan.includes('email') || titleDescTasksScan.includes('mail');
     const otherProds = finalProductsList.filter((p) => !['sheets', 'drive', 'docs', 'gmail'].includes(p));
 
-    const fChoice = cfg.file_access_choice || (hasFiles ? 'granular_picker' : 'none');
-    const eChannel = cfg.email_channel_choice || (gmailNeeded ? 'oauth' : 'none');
+    const fChoice = deployment?.drive_file_mode || cfg.file_access_choice || (hasFiles ? 'granular_picker' : 'none');
+    const eChannel = deployment?.email_service || (gmailNeeded ? 'gmail' : 'company_email');
 
     // Scope construction: ONLY request scopes for products this tool/deployment actually needs
     const scopeParts = ['https://www.googleapis.com/auth/userinfo.email', 'openid'];
     const oauthProductsList: string[] = [];
 
     // 1. Gmail OAuth - only if tool uses Gmail AND email channel is configured for OAuth
-    if (gmailNeeded && eChannel === 'oauth') {
+    if (gmailNeeded && eChannel === 'gmail') {
       scopeParts.push('https://www.googleapis.com/auth/gmail.send');
       if (!oauthProductsList.includes('gmail')) oauthProductsList.push('gmail');
     }
 
     // 2. File products OAuth (Sheets, Drive, Docs) - strictly per-file via drive.file only (no whole drive, no broad spreadsheet access)
-    if (hasFiles && fChoice !== 'share_email' && fChoice !== 'none') {
+    if (hasFiles && fChoice !== 'manual_delegation' && fChoice !== 'share_email' && fChoice !== 'none') {
       scopeParts.push('https://www.googleapis.com/auth/drive.file');
       if (!oauthProductsList.includes('drive_picker')) oauthProductsList.push('drive_picker');
     }

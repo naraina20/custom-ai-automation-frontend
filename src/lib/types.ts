@@ -84,6 +84,14 @@ export interface SharedUserAsset {
   last_error?: string;
 }
 
+export interface SharedUserAssetSummary {
+  id: number;
+  google_file_or_folder_id: string;
+  asset_name: string;
+  mime_type?: string;
+  product_name: string;
+}
+
 export interface UserToolDeployment {
   id: number;
   tool: number | CustomTool;
@@ -93,9 +101,12 @@ export interface UserToolDeployment {
   user_webhook_secret: string;
   config_data: Record<string, any>;
   requires_hitl: boolean;
-  email_service?: string;
+  notify_on_completion?: boolean;
+  email_service?: 'gmail' | 'app_password' | 'company_email';
+  drive_file_mode?: 'granular_picker' | 'manual_delegation' | 'none' | null;
   google_email?: string;
   google_app_password?: string;
+  shared_assets?: SharedUserAssetSummary[];
   is_active: boolean;
   created_at: string;
   webhook_url?: string;
@@ -208,6 +219,7 @@ export interface GooglePickerDoc {
   sizeBytes?: number;
   parentId?: string;
   serviceId?: string;
+  sharedUserAssetId?: number;
 }
 
 export interface GooglePickerResponse {
@@ -249,6 +261,9 @@ export interface FailedWebhookInfoResponse {
     id: number;
     user_id?: string;
     user_webhook_secret?: string;
+    email_service?: 'gmail' | 'app_password' | 'company_email';
+    drive_file_mode?: 'granular_picker' | 'manual_delegation' | 'none' | null;
+    notify_on_completion?: boolean;
     config_data: Record<string, any>;
   } | null;
   connected_asset: {

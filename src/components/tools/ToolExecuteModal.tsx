@@ -11,6 +11,7 @@ import {
   GooglePickerDoc,
 } from '@/lib/types';
 import { GoogleAuthIntegrationSection, GmailAuthMode } from './GoogleAuthIntegrationSection';
+import { CompletionEmailToggle } from './CompletionEmailToggle';
 import { appToast } from '@/lib/toast';
 import {
   X,
@@ -144,6 +145,7 @@ export function ToolExecuteModal({
   const [appPassword, setAppPassword] = useState('');
   const [drivePickerEnabled, setDrivePickerEnabled] = useState(false);
   const [pickedGoogleFile, setPickedGoogleFile] = useState<GooglePickerDoc | null>(null);
+  const [notifyOnCompletion, setNotifyOnCompletion] = useState(false);
   const [isAuthValid, setIsAuthValid] = useState(true);
 
   // HITL decision in flight
@@ -181,6 +183,7 @@ export function ToolExecuteModal({
     setAppPassword('');
     setDrivePickerEnabled(false);
     setPickedGoogleFile(null);
+    setNotifyOnCompletion(false);
     setIsAuthValid(true);
 
     async function loadDeployments() {
@@ -284,33 +287,36 @@ export function ToolExecuteModal({
   const initializeStep2GoogleChoices = useCallback(
     (dep: UserToolDeployment | null) => {
       const cfg = dep?.config_data || {};
-      const rawChoice = cfg.email_channel_choice || dep?.email_service || cfg.email_service || 'company_email';
+      const emailService = dep?.email_service || 'company_email';
       const mappedChoice: GmailAuthMode =
-        rawChoice === 'oauth' || rawChoice === 'gmail'
+        emailService === 'gmail'
           ? 'oauth'
-          : rawChoice === 'app_password' || rawChoice === 'google_app_password'
+          : emailService === 'app_password'
           ? 'app_password'
           : 'company_email';
 
       setEmailChannel(mappedChoice);
-      setAppEmail(dep?.google_email || cfg.gmail_app_email || '');
-      setAppPassword(dep?.google_app_password || cfg.gmail_app_password || '');
+      setAppEmail(dep?.google_email || '');
+      setAppPassword(dep?.google_app_password || '');
+      setNotifyOnCompletion(Boolean(dep?.notify_on_completion ?? cfg.notify_on_completion));
 
-      const hasSavedFile = Boolean(cfg.google_file_id);
-      const savedFileChoice = cfg.file_access_choice;
+      const savedAsset = dep?.shared_assets?.[0];
+      const hasSavedFile = Boolean(savedAsset?.google_file_or_folder_id || cfg.google_file_id);
+      const savedFileMode = dep?.drive_file_mode ?? cfg.file_access_choice;
       const shouldEnableDrive =
-        savedFileChoice === 'none'
+        savedFileMode === 'none'
           ? false
-          : savedFileChoice === 'granular_picker' || hasSavedFile || hasDriveProducts;
+          : savedFileMode === 'granular_picker' || hasSavedFile || hasDriveProducts;
       setDrivePickerEnabled(shouldEnableDrive);
 
       if (hasSavedFile) {
         setPickedGoogleFile({
-          id: String(cfg.google_file_id),
-          name: cfg.google_file_name || 'Connected Google File',
-          mimeType: cfg.google_file_mime || 'application/vnd.google-apps.spreadsheet',
+          id: String(savedAsset?.google_file_or_folder_id || cfg.google_file_id),
+          name: savedAsset?.asset_name || cfg.google_file_name || 'Connected Google File',
+          mimeType: savedAsset?.mime_type || cfg.google_file_mime || 'application/vnd.google-apps.spreadsheet',
           type: 'file',
           url: cfg.google_file_url || '',
+          sharedUserAssetId: savedAsset?.id,
         });
       } else {
         setPickedGoogleFile(null);
@@ -502,20 +508,25 @@ export function ToolExecuteModal({
       }
     }
 
-    const mappedEmailService =
+    const emailService =
       emailChannel === 'oauth'
         ? 'gmail'
         : emailChannel === 'app_password'
-        ? 'google_app_password'
+        ? 'app_password'
         : 'company_email';
+
+    const googleEmail =
+      emailChannel === 'app_password'
+        ? appEmail.trim()
+        : (selectedDeployment?.google_email || user?.primaryEmailAddress?.emailAddress || '');
 
     const effectiveDeployData: Record<string, any> = {
       ...(selectedDeployment.config_data || {}),
-      email_service: mappedEmailService,
-      email_channel_choice: emailChannel,
-      gmail_app_email: appEmail.trim(),
-      gmail_app_password: appPassword.trim(),
-      file_access_choice: drivePickerEnabled ? 'granular_picker' : 'none',
+      email_service: emailService,
+      drive_file_mode: drivePickerEnabled ? 'granular_picker' : 'none',
+      notify_on_completion: notifyOnCompletion,
+      google_email: googleEmail,
+      google_app_password: emailChannel === 'app_password' ? appPassword.trim() : '',
       file_products: drivePickerEnabled && hasDriveProducts ? ['drive_picker'] : [],
     };
 
@@ -535,6 +546,7 @@ export function ToolExecuteModal({
       const res = await apiClient.runAgent({
         tool_id: tool.id,
         user_id: currentUserId,
+        deployment_id: selectedDeployment.id,
         input_data: finalInputData,
         deploy_tool_data: effectiveDeployData,
       });
@@ -729,10 +741,10 @@ export function ToolExecuteModal({
               <div className="grid grid-cols-1 gap-3">
                 {deployments.map((dep, idx) => {
                   const isSelected = dep.id === selectedDeployment?.id;
-                  const emailChannel = dep.config_data?.email_channel_choice || 'platform_default';
-                  const targetEmail =
-                    dep.config_data?.user_email || dep.config_data?.personal_email || '';
-                  const googleFileName = dep.config_data?.google_file_name;
+                  const emailService = dep.email_service || 'company_email';
+                  const targetEmail = dep.google_email || '';
+                  const googleFileName =
+                    dep.shared_assets?.[0]?.asset_name || dep.config_data?.google_file_name;
                   const depWebhookSecret = dep.user_webhook_secret;
                   const depWebhookUrl = depWebhookSecret
                     ? `${host}/api/proxy/webhooks/${depWebhookSecret}/`
@@ -763,18 +775,23 @@ export function ToolExecuteModal({
                               ID: {dep.id}
                             </span>
                             <span className="text-[10px] px-2 py-0.5 rounded-full bg-slate-800/80 text-slate-300 capitalize border border-slate-700/60 flex items-center gap-1.5">
-                              {(emailChannel === 'gmail' || emailChannel === 'oauth' || dep.config_data?.email_service === 'gmail') && (
+                              {emailService === 'gmail' && (
                                 <img
                                   src="/google/Gmail_Logo_512px.webp"
                                   alt="Gmail"
                                   className="w-3 h-3 object-contain shrink-0"
                                 />
                               )}
-                              <span>{emailChannel.replace('_', ' ')}</span>
+                              <span>{emailService.replace('_', ' ')}</span>
                             </span>
                             {dep.requires_hitl && (
                               <span className="text-[10px] px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/30 font-semibold">
                                 HITL Gatekeeper Active
+                              </span>
+                            )}
+                            {dep.notify_on_completion && (
+                              <span className="text-[10px] px-2 py-0.5 rounded-full bg-indigo-500/15 text-indigo-300 border border-indigo-500/30 font-semibold">
+                                Completion Email Active
                               </span>
                             )}
                           </div>
@@ -906,7 +923,7 @@ export function ToolExecuteModal({
                             className="p-2 rounded-lg bg-slate-900/60 border border-slate-800/80"
                           >
                             <span className="text-slate-400 font-mono text-[10px] uppercase flex items-center gap-1">
-                              {(k.includes('google_file') || k === 'file_access_choice') && (
+                              {(k.includes('google_file') || k === 'drive_file_mode' || k === 'file_access_choice') && (
                                 <HardDrive className="w-3 h-3 text-emerald-400 shrink-0" />
                               )}
                               {(k.includes('gmail') || (k === 'email_service' && String(v) === 'gmail')) && (
@@ -945,19 +962,17 @@ export function ToolExecuteModal({
                       Running with Instance #{selectedIndex + 1} (ID: {selectedDeployment?.id})
                     </span>
                     <span className="text-slate-400 text-[10px] flex items-center gap-1.5 truncate">
-                      <span>{selectedDeployment?.config_data?.user_email || 'Default identity'}</span>
+                      <span>{selectedDeployment?.google_email || 'Default identity'}</span>
                       <span>•</span>
                       <span className="flex items-center gap-1 capitalize">
-                        {(selectedDeployment?.config_data?.email_channel_choice === 'gmail' ||
-                          selectedDeployment?.config_data?.email_channel_choice === 'oauth' ||
-                          selectedDeployment?.config_data?.email_service === 'gmail') && (
+                        {selectedDeployment?.email_service === 'gmail' && (
                           <img
                             src="/google/Gmail_Logo_512px.webp"
                             alt="Gmail"
                             className="w-3 h-3 object-contain shrink-0"
                           />
                         )}
-                        {selectedDeployment?.config_data?.email_channel_choice || 'platform_default'}
+                        {(selectedDeployment?.email_service || 'company_email').replace('_', ' ')}
                       </span>
                     </span>
                   </div>
@@ -999,14 +1014,17 @@ export function ToolExecuteModal({
                             nextConfig.google_file_name = doc.name;
                             nextConfig.google_file_mime = doc.mimeType;
                             nextConfig.google_file_url = doc.url;
-                            nextConfig.file_access_choice = 'granular_picker';
                           } else {
                             delete nextConfig.google_file_id;
                             delete nextConfig.google_file_name;
                             delete nextConfig.google_file_mime;
                             delete nextConfig.google_file_url;
                           }
-                          return { ...d, config_data: nextConfig };
+                          return {
+                            ...d,
+                            drive_file_mode: doc ? 'granular_picker' : d.drive_file_mode,
+                            config_data: nextConfig,
+                          };
                         })
                       );
                     }}
@@ -1018,6 +1036,13 @@ export function ToolExecuteModal({
                   />
                 </div>
               )}
+
+              {/* Completion Email Notification Flag (editable for this run) */}
+              <CompletionEmailToggle
+                enabled={notifyOnCompletion}
+                onToggle={() => setNotifyOnCompletion((prev) => !prev)}
+                description="Send an email to you (the deployer) when this tool finishes executing the task."
+              />
 
               {/* Schema Inputs Section */}
               <div className="space-y-3">

@@ -8,6 +8,7 @@ import { CustomTool, FormSchema, FormSchemaProperty, UserToolDeployment, GoogleP
 import { GoogleOAuthConsentButton } from './GoogleOAuthConsentButton';
 import { GoogleDrivePicker } from './GoogleDrivePicker';
 import { GoogleAuthIntegrationSection, GmailAuthMode } from './GoogleAuthIntegrationSection';
+import { CompletionEmailToggle } from './CompletionEmailToggle';
 import { appToast } from '@/lib/toast';
 import { COMPANY_NAME } from '@/config/site';
 import {
@@ -180,6 +181,7 @@ export function CreateToolModal({ isOpen, onClose, onSuccess }: CreateToolModalP
 
   // Step 3 State: Manual Deployment & Webhook
   const [deployRequiresHitl, setDeployRequiresHitl] = useState(false);
+  const [deployNotifyOnCompletion, setDeployNotifyOnCompletion] = useState(false);
   const [isDeploying, setIsDeploying] = useState(false);
   const [createdTool, setCreatedTool] = useState<CustomTool | null>(null);
   const [deployment, setDeployment] = useState<UserToolDeployment | null>(null);
@@ -495,6 +497,7 @@ export function CreateToolModal({ isOpen, onClose, onSuccess }: CreateToolModalP
     setRequiresOAuth(false);
     setOauthProvider('none');
     setDeployRequiresHitl(false);
+    setDeployNotifyOnCompletion(false);
     setAddGmailOauthFlag(false);
     setGoogleProductsDetected([]);
     setGoogleAuthFlowRequired('none');
@@ -621,10 +624,6 @@ export function CreateToolModal({ isOpen, onClose, onSuccess }: CreateToolModalP
 
     try {
       // 1. Create Tool in database
-      const effectiveAuthMode = addGmailOauthFlag
-        ? gmailAuthChoice
-        : (googleProductsDetected.length > 0 ? driveAuthChoice : 'none');
-
       const normalizedGoogleProducts = Array.from(new Set(
         googleProductsDetected.map(normalizeGoogleProduct).filter(Boolean) as string[]
       ));
@@ -638,9 +637,7 @@ export function CreateToolModal({ isOpen, onClose, onSuccess }: CreateToolModalP
         oauth_provider: requiresOAuth ? oauthProvider : (googleProductsDetected.length > 0 || addGmailOauthFlag ? 'google' : 'none'),
         is_public: isPublic,
         author_id: currentUserId,
-        add_gmail_oauth_flag: addGmailOauthFlag,
         google_products: normalizedGoogleProducts,
-        google_auth_mode: effectiveAuthMode,
       });
 
       setCreatedTool(tool);
@@ -698,33 +695,24 @@ export function CreateToolModal({ isOpen, onClose, onSuccess }: CreateToolModalP
     setStep3Error(null);
 
     try {
-      const effectiveEmail = deployEmailChannel === 'app_password'
+      const googleEmail = deployEmailChannel === 'app_password'
         ? deployAppEmail.trim()
         : (user?.primaryEmailAddress?.emailAddress || '');
 
-      const mappedEmailService = deployEmailChannel === 'oauth'
+      const emailService = deployEmailChannel === 'oauth'
         ? 'gmail'
         : deployEmailChannel === 'app_password'
-        ? 'google_app_password'
-        : deployEmailChannel === 'company_email'
-        ? 'company_email'
-        : (hasGmail ? 'platform_default' : 'none');
+        ? 'app_password'
+        : 'company_email';
+
+      const googleAppPassword = deployEmailChannel === 'app_password' ? deployAppPassword.trim() : '';
+
+      const driveFileMode = step3DrivePickerEnabled ? 'granular_picker' : 'none';
 
       const configData: Record<string, any> = {
         ...deployConfigValues,
-        email_service: mappedEmailService,
-        email_channel_choice: deployEmailChannel,
-        file_access_choice: step3DrivePickerEnabled ? 'granular_picker' : 'none',
         file_products: fileProducts,
         oauth_scope: computedScope,
-        user_email: effectiveEmail,
-        personal_email: effectiveEmail,
-        gmail_app_email: deployAppEmail.trim(),
-        gmail_app_password: deployAppPassword.trim(),
-        google_file_id: pickedGoogleFile?.id,
-        google_file_name: pickedGoogleFile?.name,
-        google_file_mime: pickedGoogleFile?.mimeType,
-        google_file_url: pickedGoogleFile?.url,
       };
 
       const dep = await apiClient.deployTool({
@@ -732,9 +720,12 @@ export function CreateToolModal({ isOpen, onClose, onSuccess }: CreateToolModalP
         user_id: currentUserId,
         config_data: configData,
         requires_hitl: deployRequiresHitl,
-        email_service: mappedEmailService,
-        google_email: effectiveEmail,
-        google_app_password: deployAppPassword.trim(),
+        notify_on_completion: deployNotifyOnCompletion,
+        email_service: emailService,
+        drive_file_mode: driveFileMode,
+        google_email: googleEmail,
+        google_app_password: googleAppPassword,
+        shared_user_asset_id: step3DrivePickerEnabled ? pickedGoogleFile?.sharedUserAssetId : undefined,
       });
 
       setDeployment(dep);
@@ -1555,6 +1546,12 @@ export function CreateToolModal({ isOpen, onClose, onSuccess }: CreateToolModalP
                       </button>
                     </div>
                   </div>
+
+                  {/* Completion Email Notification Toggle */}
+                  <CompletionEmailToggle
+                    enabled={deployNotifyOnCompletion}
+                    onToggle={() => setDeployNotifyOnCompletion((prev) => !prev)}
+                  />
 
                   {step3Error && (
                     <div className="flex items-center gap-2 p-3 rounded-xl bg-rose-500/10 border border-rose-500/25 text-rose-300 text-xs">
