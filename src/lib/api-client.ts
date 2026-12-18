@@ -174,6 +174,24 @@ export const apiClient = {
     });
   },
 
+  async updateDeployment(payload: {
+    deployment_id: number;
+    user_id?: string;
+    config_data?: Record<string, any>;
+    requires_hitl?: boolean;
+    notify_on_completion?: boolean;
+    email_service?: 'gmail' | 'app_password' | 'company_email';
+    drive_file_mode?: 'granular_picker' | 'manual_delegation' | 'none' | null;
+    google_email?: string;
+    google_app_password?: string;
+    shared_user_asset_id?: number | null;
+  }): Promise<UserToolDeployment> {
+    return fetchFromProxy<UserToolDeployment>('tools/deploy/', {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    });
+  },
+
   async getUserDeployments(userId: string, toolId?: number): Promise<UserToolDeployment[]> {
     const params = new URLSearchParams();
     if (userId) params.append('user_id', userId);

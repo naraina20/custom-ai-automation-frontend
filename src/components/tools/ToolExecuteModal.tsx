@@ -40,6 +40,8 @@ import {
   Mail,
   HardDrive,
   Pencil,
+  Save,
+  ShieldCheck,
 } from 'lucide-react';
 
 interface ToolExecuteModalProps {
@@ -145,8 +147,10 @@ export function ToolExecuteModal({
   const [appPassword, setAppPassword] = useState('');
   const [drivePickerEnabled, setDrivePickerEnabled] = useState(false);
   const [pickedGoogleFile, setPickedGoogleFile] = useState<GooglePickerDoc | null>(null);
+  const [requiresHitl, setRequiresHitl] = useState(false);
   const [notifyOnCompletion, setNotifyOnCompletion] = useState(false);
   const [isAuthValid, setIsAuthValid] = useState(true);
+  const [isSavingDeployment, setIsSavingDeployment] = useState(false);
 
   // HITL decision in flight
   const [isDeciding, setIsDeciding] = useState(false);
@@ -183,8 +187,10 @@ export function ToolExecuteModal({
     setAppPassword('');
     setDrivePickerEnabled(false);
     setPickedGoogleFile(null);
+    setRequiresHitl(false);
     setNotifyOnCompletion(false);
     setIsAuthValid(true);
+    setIsSavingDeployment(false);
 
     async function loadDeployments() {
       setIsLoadingDeployments(true);
@@ -298,6 +304,7 @@ export function ToolExecuteModal({
       setEmailChannel(mappedChoice);
       setAppEmail(dep?.google_email || '');
       setAppPassword(dep?.google_app_password || '');
+      setRequiresHitl(Boolean(dep?.requires_hitl ?? cfg.requires_hitl));
       setNotifyOnCompletion(Boolean(dep?.notify_on_completion ?? cfg.notify_on_completion));
 
       const savedAsset = dep?.shared_assets?.[0];
@@ -467,6 +474,109 @@ export function ToolExecuteModal({
     setTimeout(() => setCopiedWebhook(false), 2000);
   };
 
+  const buildDeploymentConfigPayload = () => {
+    const emailService: 'gmail' | 'app_password' | 'company_email' =
+      emailChannel === 'oauth'
+        ? 'gmail'
+        : emailChannel === 'app_password'
+        ? 'app_password'
+        : 'company_email';
+
+    const googleEmail =
+      emailChannel === 'app_password'
+        ? appEmail.trim()
+        : (selectedDeployment?.google_email || user?.primaryEmailAddress?.emailAddress || '');
+
+    const googleAppPassword = emailChannel === 'app_password' ? appPassword.trim() : '';
+    const driveFileMode: 'granular_picker' | 'none' = drivePickerEnabled ? 'granular_picker' : 'none';
+
+    const nextConfig: Record<string, any> = {
+      ...(selectedDeployment?.config_data || {}),
+      requires_hitl: requiresHitl,
+      notify_on_completion: notifyOnCompletion,
+      file_products: drivePickerEnabled && hasDriveProducts ? ['drive_picker'] : [],
+    };
+
+    Object.entries(executeValues).forEach(([key, val]) => {
+      const prop = properties[key];
+      if (isFileProperty(key, prop) && typeof val === 'object' && val !== null) {
+        return;
+      }
+      nextConfig[key] = val;
+    });
+
+    if (drivePickerEnabled && pickedGoogleFile) {
+      nextConfig.google_file_id = pickedGoogleFile.id;
+      nextConfig.google_file_name = pickedGoogleFile.name;
+      nextConfig.google_file_mime = pickedGoogleFile.mimeType;
+      nextConfig.google_file_url = pickedGoogleFile.url;
+    } else {
+      delete nextConfig.google_file_id;
+      delete nextConfig.google_file_name;
+      delete nextConfig.google_file_mime;
+      delete nextConfig.google_file_url;
+    }
+
+    return {
+      emailService,
+      googleEmail,
+      googleAppPassword,
+      driveFileMode,
+      nextConfig,
+    };
+  };
+
+  // Save deployment changes directly to database for this instance
+  const handleSaveDeploymentChanges = async () => {
+    if (!selectedDeployment) return;
+
+    if (!isAuthValid) {
+      appToast.warning('Verification Needed', {
+        description: 'Please verify your selected email/Google permissions or switch options before saving.',
+      });
+      return;
+    }
+
+    setIsSavingDeployment(true);
+    setExecutionError(null);
+
+    const {
+      emailService,
+      googleEmail,
+      googleAppPassword,
+      driveFileMode,
+      nextConfig,
+    } = buildDeploymentConfigPayload();
+
+    try {
+      const updated = await apiClient.updateDeployment({
+        deployment_id: selectedDeployment.id,
+        user_id: currentUserId,
+        config_data: nextConfig,
+        requires_hitl: requiresHitl,
+        notify_on_completion: notifyOnCompletion,
+        email_service: emailService,
+        drive_file_mode: driveFileMode,
+        google_email: googleEmail,
+        google_app_password: googleAppPassword,
+        shared_user_asset_id: drivePickerEnabled ? (pickedGoogleFile?.sharedUserAssetId ?? null) : null,
+      });
+
+      setDeployments((prev) =>
+        prev.map((d) => (d.id === updated.id ? updated : d))
+      );
+      appToast.success('Deployment Changes Saved', {
+        description: `Instance #${selectedIndex + 1} settings saved to database.`,
+      });
+    } catch (err: any) {
+      const msg = err.message || 'Failed to save deployment changes.';
+      setExecutionError(msg);
+      appToast.error('Save Failed', { description: msg });
+    } finally {
+      setIsSavingDeployment(false);
+    }
+  };
+
   // Execution submit handler
   const handleRunAgent = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -508,39 +618,23 @@ export function ToolExecuteModal({
       }
     }
 
-    const emailService =
-      emailChannel === 'oauth'
-        ? 'gmail'
-        : emailChannel === 'app_password'
-        ? 'app_password'
-        : 'company_email';
-
-    const googleEmail =
-      emailChannel === 'app_password'
-        ? appEmail.trim()
-        : (selectedDeployment?.google_email || user?.primaryEmailAddress?.emailAddress || '');
+    const {
+      emailService,
+      googleEmail,
+      googleAppPassword,
+      driveFileMode,
+      nextConfig,
+    } = buildDeploymentConfigPayload();
 
     const effectiveDeployData: Record<string, any> = {
-      ...(selectedDeployment.config_data || {}),
+      ...nextConfig,
+      requires_hitl: requiresHitl,
       email_service: emailService,
-      drive_file_mode: drivePickerEnabled ? 'granular_picker' : 'none',
+      drive_file_mode: driveFileMode,
       notify_on_completion: notifyOnCompletion,
       google_email: googleEmail,
-      google_app_password: emailChannel === 'app_password' ? appPassword.trim() : '',
-      file_products: drivePickerEnabled && hasDriveProducts ? ['drive_picker'] : [],
+      google_app_password: googleAppPassword,
     };
-
-    if (drivePickerEnabled && pickedGoogleFile) {
-      effectiveDeployData.google_file_id = pickedGoogleFile.id;
-      effectiveDeployData.google_file_name = pickedGoogleFile.name;
-      effectiveDeployData.google_file_mime = pickedGoogleFile.mimeType;
-      effectiveDeployData.google_file_url = pickedGoogleFile.url;
-    } else {
-      delete effectiveDeployData.google_file_id;
-      delete effectiveDeployData.google_file_name;
-      delete effectiveDeployData.google_file_mime;
-      delete effectiveDeployData.google_file_url;
-    }
 
     try {
       const res = await apiClient.runAgent({
@@ -1037,6 +1131,47 @@ export function ToolExecuteModal({
                 </div>
               )}
 
+              {/* Human-in-the-Loop (HITL) Gatekeeper Flag */}
+              <div className="p-3.5 rounded-xl bg-slate-950/60 border border-slate-800">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0 pr-2">
+                    <div className="flex items-center gap-2">
+                      <span className="text-xs font-bold text-slate-200 uppercase tracking-wider flex items-center gap-1.5">
+                        <ShieldCheck className="w-4 h-4 text-amber-400" />
+                        <span>Human-in-the-Loop (HITL) Gatekeeper</span>
+                      </span>
+                      <span
+                        className={`text-[10px] font-mono px-2 py-0.5 rounded border transition-colors ${
+                          requiresHitl
+                            ? 'bg-amber-500/20 text-amber-300 border-amber-500/40 font-bold'
+                            : 'bg-slate-800 text-slate-400 border-slate-700 font-medium'
+                        }`}
+                      >
+                        {requiresHitl ? 'ENABLED' : 'DISABLED'}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-400 mt-1">
+                      Pause automated runs and inbound webhooks before external actions until you approve.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={requiresHitl}
+                    onClick={() => setRequiresHitl((prev) => !prev)}
+                    className={`relative inline-flex h-5 w-10 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
+                      requiresHitl ? 'bg-amber-500' : 'bg-slate-800 border-slate-700'
+                    }`}
+                  >
+                    <span
+                      className={`pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out ${
+                        requiresHitl ? 'translate-x-5' : 'translate-x-0'
+                      }`}
+                    />
+                  </button>
+                </div>
+              </div>
+
               {/* Completion Email Notification Flag (editable for this run) */}
               <CompletionEmailToggle
                 enabled={notifyOnCompletion}
@@ -1427,7 +1562,7 @@ export function ToolExecuteModal({
               )}
 
               {/* Step 2 Action Buttons */}
-              <div className="flex items-center gap-3 pt-2">
+              <div className="flex flex-wrap items-center gap-3 pt-2">
                 <button
                   type="button"
                   onClick={() => setStep(1)}
@@ -1438,9 +1573,28 @@ export function ToolExecuteModal({
                 </button>
 
                 <button
+                  type="button"
+                  onClick={handleSaveDeploymentChanges}
+                  disabled={isSavingDeployment || isRunning || !isAuthValid}
+                  className="px-4 py-3 rounded-xl bg-emerald-600/90 hover:bg-emerald-500 disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-bold flex items-center justify-center gap-2 shadow-lg shadow-emerald-600/20 transition-all shrink-0 active:scale-[0.99]"
+                >
+                  {isSavingDeployment ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      <span>Saving...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Save className="w-4 h-4" />
+                      <span>Save Deployment Changes</span>
+                    </>
+                  )}
+                </button>
+
+                <button
                   type="submit"
-                  disabled={isRunning || !areAllRequiredFieldsFilled || !isAuthValid}
-                  className="flex-1 inline-flex items-center justify-center gap-2 py-3 px-4 rounded-xl bg-gradient-to-r from-indigo-600 to-purple-600 hover:from-indigo-500 hover:to-purple-500 disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-bold shadow-lg shadow-indigo-600/30 transition-all active:scale-[0.99]"
+                  disabled={isRunning || isSavingDeployment || !areAllRequiredFieldsFilled || !isAuthValid}
+                  className="flex-1 min-w-[200px] inline-flex items-center justify-center gap-2 py-3 px-4 rounded-xl bg-gradient-to-r from-indigo-600 to-purple-600 hover:from-indigo-500 hover:to-purple-500 disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-bold shadow-lg shadow-indigo-600/30 transition-all active:scale-[0.99]"
                 >
                   {isRunning ? (
                     <>
