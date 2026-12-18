@@ -6,6 +6,7 @@ import { useUser } from '@clerk/nextjs';
 import { apiClient } from '@/lib/api-client';
 import { CustomTool, UserToolDeployment, GooglePickerDoc } from '@/lib/types';
 import { GoogleAuthIntegrationSection, GmailAuthMode } from './GoogleAuthIntegrationSection';
+import { CompletionEmailToggle } from './CompletionEmailToggle';
 import { appToast } from '@/lib/toast';
 import { COMPANY_NAME } from '@/config/site';
 import {
@@ -116,6 +117,7 @@ export function ToolDeployModal({ tool, isOpen, onClose, onDeploySuccess }: Tool
   const [isAuthValid, setIsAuthValid] = useState(true);
 
   const [requiresHitl, setRequiresHitl] = useState(false);
+  const [notifyOnCompletion, setNotifyOnCompletion] = useState(false);
   const [isDeploying, setIsDeploying] = useState(false);
   const [deployment, setDeployment] = useState<UserToolDeployment | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -229,6 +231,7 @@ export function ToolDeployModal({ tool, isOpen, onClose, onDeploySuccess }: Tool
       setAppEmail('');
       setAppPassword('');
       setRequiresHitl(false);
+      setNotifyOnCompletion(false);
       setPickedGoogleFile(null);
     }
   }, [tool, isOpen]);
@@ -305,36 +308,24 @@ export function ToolDeployModal({ tool, isOpen, onClose, onDeploySuccess }: Tool
     setError(null);
 
     try {
-      const effectiveEmail = emailChannel === 'app_password'
+      const googleEmail = emailChannel === 'app_password'
         ? appEmail.trim()
         : (user?.primaryEmailAddress?.emailAddress || '');
 
-      const isGmailActive = emailChannel === 'oauth';
-      const mappedEmailService = isGmailActive
+      const emailService = emailChannel === 'oauth'
         ? 'gmail'
         : emailChannel === 'app_password'
-        ? 'google_app_password'
-        : emailChannel === 'company_email'
-        ? 'company_email'
-        : (hasGmail ? 'platform_default' : 'none');
+        ? 'app_password'
+        : 'company_email';
+
+      const googleAppPassword = emailChannel === 'app_password' ? appPassword.trim() : '';
 
       const isDriveActive = drivePickerEnabled;
-      const mappedFileChoice = isDriveActive ? 'granular_picker' : 'none';
+      const driveFileMode = isDriveActive ? 'granular_picker' : 'none';
 
       const configData: Record<string, any> = {
         ...configValues,
-        email_service: mappedEmailService,
-        email_channel_choice: emailChannel,
-        file_access_choice: mappedFileChoice,
         file_products: isDriveActive && hasDriveProducts ? ['drive_picker'] : [],
-        user_email: effectiveEmail,
-        personal_email: effectiveEmail,
-        gmail_app_email: appEmail.trim(),
-        gmail_app_password: appPassword.trim(),
-        google_file_id: isDriveActive ? pickedGoogleFile?.id : undefined,
-        google_file_name: isDriveActive ? pickedGoogleFile?.name : undefined,
-        google_file_mime: isDriveActive ? pickedGoogleFile?.mimeType : undefined,
-        google_file_url: isDriveActive ? pickedGoogleFile?.url : undefined,
       };
 
       const res = await apiClient.deployTool({
@@ -342,9 +333,12 @@ export function ToolDeployModal({ tool, isOpen, onClose, onDeploySuccess }: Tool
         user_id: currentUserId,
         config_data: configData,
         requires_hitl: requiresHitl,
-        email_service: mappedEmailService,
-        google_email: effectiveEmail,
-        google_app_password: appPassword.trim(),
+        notify_on_completion: notifyOnCompletion,
+        email_service: emailService,
+        drive_file_mode: driveFileMode,
+        google_email: googleEmail,
+        google_app_password: googleAppPassword,
+        shared_user_asset_id: isDriveActive ? pickedGoogleFile?.sharedUserAssetId : undefined,
       });
 
       setDeployment(res);
@@ -863,6 +857,12 @@ export function ToolDeployModal({ tool, isOpen, onClose, onDeploySuccess }: Tool
                   </button>
                 </div>
               </div>
+
+              {/* Completion Email Notification Toggle */}
+              <CompletionEmailToggle
+                enabled={notifyOnCompletion}
+                onToggle={() => setNotifyOnCompletion((prev) => !prev)}
+              />
 
               {error && (
                 <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/25 flex items-center gap-2 text-rose-300 text-xs">

@@ -199,11 +199,8 @@ export function GoogleDrivePicker({
 
     setInternalSelectedFile(chosenDoc);
 
-    if (onFilePicked) {
-      onFilePicked(chosenDoc, detail);
-    }
-
     // Automatically persist to backend SharedUserAsset database with delegation_type='granular_picker'
+    let finalDoc: GooglePickerDoc = chosenDoc;
     if (autoSaveToBackend && userId) {
       setIsSaving(true);
       try {
@@ -213,7 +210,7 @@ export function GoogleDrivePicker({
           ? 'docs'
           : 'drive';
 
-        await apiClient.registerGoogleAsset({
+        const res = await apiClient.registerGoogleAsset({
           user_id: userId,
           google_file_or_folder_id: chosenDoc.id,
           asset_name: chosenDoc.name,
@@ -222,11 +219,19 @@ export function GoogleDrivePicker({
           delegation_type: 'granular_picker',
           metadata: chosenDoc as any,
         });
+        if (res?.asset?.id) {
+          finalDoc = { ...chosenDoc, sharedUserAssetId: res.asset.id };
+          setInternalSelectedFile(finalDoc);
+        }
       } catch (err: any) {
         console.warn('Could not auto-register Google Asset in backend:', err);
       } finally {
         setIsSaving(false);
       }
+    }
+
+    if (onFilePicked) {
+      onFilePicked(finalDoc, detail);
     }
   };
 

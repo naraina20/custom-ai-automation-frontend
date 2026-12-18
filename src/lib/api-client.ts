@@ -148,9 +148,7 @@ export const apiClient = {
     oauth_provider?: string;
     is_public?: boolean;
     author_id?: string;
-    add_gmail_oauth_flag?: boolean;
     google_products?: string[];
-    google_auth_mode?: string;
   }): Promise<CustomTool> {
     return fetchFromProxy<CustomTool>('tools/create/', {
       method: 'POST',
@@ -163,12 +161,33 @@ export const apiClient = {
     user_id: string;
     config_data?: Record<string, any>;
     requires_hitl?: boolean;
-    email_service?: string;
+    notify_on_completion?: boolean;
+    email_service?: 'gmail' | 'app_password' | 'company_email';
+    drive_file_mode?: 'granular_picker' | 'manual_delegation' | 'none' | null;
     google_email?: string;
     google_app_password?: string;
+    shared_user_asset_id?: number;
   }): Promise<UserToolDeployment> {
     return fetchFromProxy<UserToolDeployment>('tools/deploy/', {
       method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  async updateDeployment(payload: {
+    deployment_id: number;
+    user_id?: string;
+    config_data?: Record<string, any>;
+    requires_hitl?: boolean;
+    notify_on_completion?: boolean;
+    email_service?: 'gmail' | 'app_password' | 'company_email';
+    drive_file_mode?: 'granular_picker' | 'manual_delegation' | 'none' | null;
+    google_email?: string;
+    google_app_password?: string;
+    shared_user_asset_id?: number | null;
+  }): Promise<UserToolDeployment> {
+    return fetchFromProxy<UserToolDeployment>('tools/deploy/', {
+      method: 'PATCH',
       body: JSON.stringify(payload),
     });
   },
@@ -187,6 +206,7 @@ export const apiClient = {
     input_data: Record<string, any>;
     user_id?: string;
     thread_id?: string;
+    deployment_id?: number;
     deploy_tool_data?: Record<string, any>;
     webhook_data?: Record<string, any>;
   }): Promise<AgentRunResponse> {
